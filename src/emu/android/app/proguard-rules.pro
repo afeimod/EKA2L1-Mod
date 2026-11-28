@@ -28,6 +28,7 @@
 
 # MIDlet classes are linked by name from converted game DEX files at runtime.
 -keep class javax.microedition.** { *; }
+-keep class com.mascotcapsule.micro3d.** { *; }
 
 # Inflated by name from res/xml/preferences_android.xml
 -keep class com.github.eka2l1.settings.LongClickPreference {
