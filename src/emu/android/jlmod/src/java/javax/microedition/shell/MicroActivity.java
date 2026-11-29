@@ -248,6 +248,9 @@ public class MicroActivity extends AppCompatActivity {
 			shell.addView(binding.getRoot());
 			return shell;
 		} catch (ReflectiveOperationException e) {
+			if (isEmbeddedInEka2l1()) {
+				throw new IllegalStateException("Failed to attach EKA2L1 phone shell", e);
+			}
 			// JL-Mod can still run by itself if loaded outside the EKA2L1 host APK.
 			FrameLayout shell = new FrameLayout(this);
 			shell.addView(binding.getRoot());
