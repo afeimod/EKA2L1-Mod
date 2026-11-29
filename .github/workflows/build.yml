@@ -46,6 +46,7 @@ jobs:
       with:
         distribution: 'temurin'
         java-version: '17'
+        cache: gradle
 
     - name: Set up build environment
       run: |
@@ -65,7 +66,22 @@ jobs:
         key: ffmpeg-android-${{ steps.ffmpeg.outputs.image }}-${{ steps.ffmpeg.outputs.revision }}-${{ hashFiles('src/emu/android/app/build.gradle', '.github/workflows/build.yml') }}
 
     - name: Build with Gradle
-      run: ./gradlew assembleRelease -PciArg='-DCI=ON'
+      run: |
+        for attempt in 1 2 3; do
+          log=$(mktemp)
+          if ./gradlew assembleRelease -PciArg='-DCI=ON' 2>&1 | tee "$log"; then
+            rm -f "$log"
+            exit 0
+          else
+            status=${PIPESTATUS[0]}
+          fi
+          if ! grep -Eqi 'status code 429|Too Many Requests' "$log" || [ "$attempt" -eq 3 ]; then
+            rm -f "$log"
+            exit "$status"
+          fi
+          rm -f "$log"
+          sleep $((attempt * 30))
+        done
 
     - name: Compute git short sha
       id: git_short_sha

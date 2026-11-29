@@ -47,15 +47,31 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: ${{ env.JAVA_VERSION }}
-          
+          cache: gradle
+
       # Build debug APK
       - name: Build debug APK
         run: |
           cd src/emu/android
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon --stacktrace
+          for attempt in 1 2 3; do
+            log=$(mktemp)
+            if ./gradlew assembleDebug --no-daemon --stacktrace 2>&1 | tee "$log"; then
+              rm -f "$log"
+              exit 0
+            else
+              status=${PIPESTATUS[0]}
+            fi
+            if ! grep -Eqi 'status code 429|Too Many Requests' "$log" || [ "$attempt" -eq 3 ]; then
+              rm -f "$log"
+              exit "$status"
+            fi
+            rm -f "$log"
+            sleep $((attempt * 30))
+          done
         env:
           CI: true
+
           
       # Upload debug APK artifact
       - name: Upload debug APK
@@ -94,7 +110,21 @@ jobs:
         run: |
           cd src/emu/android
           chmod +x gradlew
-          ./gradlew assembleRelease --no-daemon --stacktrace
+          for attempt in 1 2 3; do
+            log=$(mktemp)
+            if ./gradlew assembleRelease --no-daemon --stacktrace 2>&1 | tee "$log"; then
+              rm -f "$log"
+              exit 0
+            else
+              status=${PIPESTATUS[0]}
+            fi
+            if ! grep -Eqi 'status code 429|Too Many Requests' "$log" || [ "$attempt" -eq 3 ]; then
+              rm -f "$log"
+              exit "$status"
+            fi
+            rm -f "$log"
+            sleep $((attempt * 30))
+          done
         env:
           CI: true
           
@@ -135,7 +165,21 @@ jobs:
         run: |
           cd src/emu/android
           chmod +x gradlew
-          ./gradlew assembleRelease --no-daemon
+          for attempt in 1 2 3; do
+            log=$(mktemp)
+            if ./gradlew assembleRelease --no-daemon 2>&1 | tee "$log"; then
+              rm -f "$log"
+              exit 0
+            else
+              status=${PIPESTATUS[0]}
+            fi
+            if ! grep -Eqi 'status code 429|Too Many Requests' "$log" || [ "$attempt" -eq 3 ]; then
+              rm -f "$log"
+              exit "$status"
+            fi
+            rm -f "$log"
+            sleep $((attempt * 30))
+          done
         env:
           CI: true
           
