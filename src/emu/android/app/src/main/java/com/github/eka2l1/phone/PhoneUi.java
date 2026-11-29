@@ -23,8 +23,9 @@ public final class PhoneUi {
         }
     }
     public static PhoneShellLayout wrap(Activity activity, View content, boolean toolbarNeeded) {
+        PhoneModel.migrateDefaultShell();
         PhoneShellLayout shell=new PhoneShellLayout(activity);shell.setId(R.id.phone_shell);shell.setScaledUi(true);
-        shell.setModel(PhoneModel.parse(AppDataStore.getAndroidStore().getString(PhoneModel.PREF,"N73")));
+        shell.setModel(PhoneModel.parse(AppDataStore.getAndroidStore().getString(PhoneModel.PREF,"N5320")));
         LinearLayout screen=new LinearLayout(activity);screen.setOrientation(LinearLayout.VERTICAL);
         android.util.TypedValue background=new android.util.TypedValue();activity.getTheme().resolveAttribute(android.R.attr.colorBackground,background,true);screen.setBackgroundColor(background.data);
         if(toolbarNeeded){Toolbar toolbar=new PhoneToolbar(activity);toolbar.setId(R.id.phone_toolbar);
@@ -95,16 +96,16 @@ public final class PhoneUi {
     }
     public static void chooseModel(Activity activity){
         AppDataStore store=AppDataStore.getAndroidStore();
-        String current=store.getString(PhoneModel.PREF,"N73");
-        String[] names={"N73","N86","N8","QD"};
-        String[] labels={"Nokia N73","Nokia N86","Nokia N8","N-Gage QD"};
+        String current=store.getString(PhoneModel.PREF,"N5320");
+        String[] names={"N5320","N73","N86","N8","QD"};
+        String[] labels={"Nokia 5320 XpressMusic","Nokia N73","Nokia N86","Nokia N8","N-Gage QD"};
         int selected=0;for(int i=0;i<names.length;i++)if(names[i].equals(current)){selected=i;break;}
         new PhoneDialogs.SupportBuilder(activity).setTitle("机型")
             .setSingleChoiceItems(labels,selected,(d,i)->{setPhoneModel(activity,names[i]);d.dismiss();})
             .setNegativeButton("返回",null).show();
     }
     public static String getPhoneModelName(){
-        return AppDataStore.getAndroidStore().getString(PhoneModel.PREF,"N73");
+        return AppDataStore.getAndroidStore().getString(PhoneModel.PREF,"N5320");
     }
     public static String getPhoneOrientation(){
         return AppDataStore.getAndroidStore().getString("phone-orientation","auto");

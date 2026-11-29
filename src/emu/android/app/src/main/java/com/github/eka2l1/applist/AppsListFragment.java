@@ -120,7 +120,6 @@ public class AppsListFragment extends Fragment {
     private TextView phonePicker;
     private PhoneModel selectedShell;
     private ProgressDialog appsLoadingDialog;
-    private boolean isPreconfiguredPackPickerOpen;
     private final ActivityResultLauncher<String[]> openSisLauncher = registerForActivityResult(
             FileUtils.getFilePicker(),
             this::onSisResult);
@@ -170,7 +169,8 @@ public class AppsListFragment extends Fragment {
         phoneShell = requireActivity().findViewById(R.id.phone_shell);
         phoneScreen = view.findViewById(R.id.phone_home_screen);
         phonePicker = view.findViewById(R.id.phone_model_picker);
-        selectedShell = PhoneModel.parse(AppDataStore.getAndroidStore().getString(PhoneModel.PREF, "N73"));
+        PhoneModel.migrateDefaultShell();
+        selectedShell = PhoneModel.parse(AppDataStore.getAndroidStore().getString(PhoneModel.PREF, "N5320"));
         phoneShell.setModel(selectedShell);
         phoneScreen.setAdapter(adapter);
         phoneScreen.setOptionsAction(() -> requireActivity().openOptionsMenu());
@@ -218,7 +218,7 @@ public class AppsListFragment extends Fragment {
     }
 
     private void choosePhone() {
-        PhoneModel[] models = {PhoneModel.N73,PhoneModel.QD,PhoneModel.N8};
+        PhoneModel[] models = {PhoneModel.N5320,PhoneModel.N73,PhoneModel.QD,PhoneModel.N8};
         String[] labels = new String[models.length];
         for (int i = 0; i < models.length; i++) labels[i] = models[i].title + " · " + models[i].platform;
         new com.github.eka2l1.phone.PhoneDialogs.PlatformBuilder(requireContext()).setTitle("选择机型")
@@ -258,7 +258,7 @@ public class AppsListFragment extends Fragment {
     private boolean selectDefaultDevice() {
         AppDataStore store = AppDataStore.getAndroidStore();
         if (store.getString(PhoneModel.PREF, null) != null) return false;
-        store.putString(PhoneModel.PREF, "N73"); store.save();
+        store.putString(PhoneModel.PREF, "N5320"); store.save();
         String[] names = Emulator.getDevices(), codes = Emulator.getDeviceFirmwareCodes();
         int preferred = -1;
         for (int i = 0; i < names.length; i++) {
@@ -597,7 +597,6 @@ public class AppsListFragment extends Fragment {
     }
 
     private void onPreconfiguredPackZIPResult(String sourcePath) {
-        isPreconfiguredPackPickerOpen = false;
         if (sourcePath == null) {
             return;
         }
@@ -624,11 +623,6 @@ public class AppsListFragment extends Fragment {
     }
 
     private void openPreconfiguredZIPFilePicker() {
-        if (isPreconfiguredPackPickerOpen) {
-            return;
-        }
-
-        isPreconfiguredPackPickerOpen = true;
         openPreconfiguredPackZIPLauncher.launch(new String[] { "*.zip" });
     }
 

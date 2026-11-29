@@ -24,8 +24,8 @@ import java.util.ArrayList;
 
 /** Edits mappings for every key on each available handset shell. */
 public class PhoneKeyMapActivity extends BaseActivity {
-    private static final String[] ASSETS = {"n73", "n86", "n8", "qd"};
-    private static final String[] TITLES = {"Nokia N73", "Nokia N86", "Nokia N8", "N-Gage QD"};
+    private static final String[] ASSETS = {"5320", "n73", "n86", "n8", "qd"};
+    private static final String[] TITLES = {"Nokia 5320 XpressMusic", "Nokia N73", "Nokia N86", "Nokia N8", "N-Gage QD"};
     private int selectedModel;
     private LinearLayout rows;
 
@@ -72,7 +72,7 @@ public class PhoneKeyMapActivity extends BaseActivity {
                 int defaultCode = key.getInt("code");
                 String control = "key:" + i;
                 int current = PhoneKeyMappings.get(asset, control, defaultCode, false);
-                String label = "按键 " + (i + 1);
+                String label = key.optString("label", "按键 " + (i + 1));
                 if ("n86".equals(asset) && i >= 6 && i <= 9) label = "右侧按键 " + (i - 5);
                 addRow(label, control, defaultCode, current);
             }

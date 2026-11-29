@@ -144,7 +144,7 @@ public class EmulatorActivity extends AppCompatActivity {
         overlayView.setVisibility(View.GONE);
         phoneShell = findViewById(R.id.emulator_container);
         phoneShell.setModel(PhoneModel.parse(intent.getStringExtra("phone_shell") != null
-                ? intent.getStringExtra("phone_shell") : AppDataStore.getAndroidStore().getString(PhoneModel.PREF, "N73")));
+                ? intent.getStringExtra("phone_shell") : AppDataStore.getAndroidStore().getString(PhoneModel.PREF, "N5320")));
         // The handset keys belong to the guest while an app is running. Android
         // Back opens the contained emulator menu without stealing a game softkey.
         phoneShell.setKeyListener((code, down) -> {

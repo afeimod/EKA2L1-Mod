@@ -66,7 +66,7 @@ public class PhoneHomeScreen extends View {
     private String fit(String value,float width,float size){p.setTextSize(size);while(p.measureText(value)>width&&value.length()>2)value=value.substring(0,value.length()-2)+"…";return value;}
     @Override protected void onDraw(Canvas c){
         float w=getWidth(),h=getHeight(),f=w/334f;
-        int base=model==PhoneModel.N73?0xffa74770:model==PhoneModel.QD?0xff173849:model==PhoneModel.N8?0xff225b8c:0xff26323e;
+        int base=model==PhoneModel.N73?0xffa74770:model==PhoneModel.N5320?0xffb51228:model==PhoneModel.QD?0xff173849:model==PhoneModel.N8?0xff225b8c:0xff26323e;
         p.setShader(new LinearGradient(0,0,w,h,new int[]{base,0xff111d30,base},null,Shader.TileMode.CLAMP));c.drawRect(0,0,w,h,p);p.setShader(null);
         p.setColor(0x14ffffff);Path light=new Path();light.moveTo(0,0);light.lineTo(w*.52f,0);light.lineTo(w*.13f,h);light.lineTo(0,h);light.close();c.drawPath(light,p);
         int n=count(),cols=columns(),size=perPage();float cw=w/cols,rh=(bottom()-top())/3;

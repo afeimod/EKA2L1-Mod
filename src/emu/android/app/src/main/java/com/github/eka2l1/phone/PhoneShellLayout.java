@@ -35,6 +35,7 @@ public class PhoneShellLayout extends FrameLayout {
     }
     private static class Navigation {
         final RectF bounds, hitBounds;
+        final RectF centerBounds;
         final Rect[] states = new Rect[9];
         final float cx, cy, deadzone;
         final boolean joystick, confirm;
@@ -43,6 +44,7 @@ public class PhoneShellLayout extends FrameLayout {
         Navigation(JSONObject item) throws JSONException {
             bounds=Key.rect(item.getJSONArray("bounds"));
             hitBounds=Key.rect(item.getJSONArray("hit_bounds"));
+            centerBounds=item.has("center_bounds")?Key.rect(item.getJSONArray("center_bounds")):new RectF();
             JSONArray center=item.getJSONArray("center");
             cx=(float)center.getDouble(0);cy=(float)center.getDouble(1);
             deadzone=(float)item.getDouble("deadzone");
@@ -69,6 +71,7 @@ public class PhoneShellLayout extends FrameLayout {
         final PointF origin;
         final boolean drag;
         boolean moved;
+        boolean centerPressed;
         NavigationTouch(PointF origin,boolean drag){this.origin=origin;this.drag=drag;}
     }
     private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);
@@ -125,9 +128,9 @@ public class PhoneShellLayout extends FrameLayout {
     private void load(){
         keys.clear();String asset=model.asset;chassis=CACHE.get(asset);
         try {
-            if(chassis==null){try(InputStream in=getContext().getAssets().open("phone/"+asset+".webp")){chassis=BitmapFactory.decodeStream(in);}CACHE.put(asset,chassis);}
+            if(chassis==null){try(InputStream in=getContext().getAssets().open("phone/"+asset+(asset.equals("5320")?".png":".webp"))){chassis=BitmapFactory.decodeStream(in);}CACHE.put(asset,chassis);}
             keyTextures=CACHE.get(asset+"-keys");
-            if(keyTextures==null){try(InputStream in=getContext().getAssets().open("phone/"+asset+"-keys.webp")){keyTextures=BitmapFactory.decodeStream(in);}CACHE.put(asset+"-keys",keyTextures);}
+            if(keyTextures==null){try(InputStream in=getContext().getAssets().open("phone/"+asset+"-keys"+(asset.equals("5320")?".png":".webp"))){keyTextures=BitmapFactory.decodeStream(in);}CACHE.put(asset+"-keys",keyTextures);}
             StringBuilder json=new StringBuilder();
             try(BufferedReader r=new BufferedReader(new InputStreamReader(getContext().getAssets().open("phone/"+asset+".json")))){String line;while((line=r.readLine())!=null)json.append(line);}
             JSONArray list=new JSONArray(json.toString());
@@ -138,7 +141,7 @@ public class PhoneShellLayout extends FrameLayout {
                 JSONObject nav=new JSONObject(data.toString());
                 if(nav.has("states")){
                     navigation=new Navigation(nav);navigationTextures=CACHE.get(asset+"-nav");
-                    if(navigationTextures==null){try(InputStream in=getContext().getAssets().open("phone/"+asset+"-nav.webp")){navigationTextures=BitmapFactory.decodeStream(in);}CACHE.put(asset+"-nav",navigationTextures);}
+                    if(navigationTextures==null){try(InputStream in=getContext().getAssets().open("phone/"+asset+"-nav"+(asset.equals("5320")?".png":".webp"))){navigationTextures=BitmapFactory.decodeStream(in);}CACHE.put(asset+"-nav",navigationTextures);}
                 }
             }
         }catch(IOException|JSONException e){throw new IllegalStateException("Handset asset "+asset,e);}
@@ -164,6 +167,7 @@ public class PhoneShellLayout extends FrameLayout {
     @Override protected void onDraw(Canvas c){
         super.onDraw(c);c.save();c.translate(ox,oy);c.scale(sx,sy);
         if(model==PhoneModel.N8_LANDSCAPE){c.translate(850,0);c.rotate(90);c.drawBitmap(chassis,null,new RectF(0,0,430,850),paint);}
+        else if(model==PhoneModel.N5320_LANDSCAPE){c.translate(932,0);c.rotate(90);c.drawBitmap(chassis,null,new RectF(0,0,430,932),paint);}
         else c.drawBitmap(chassis,null,new RectF(0,0,model.width,model.height),paint);
         int dx=0,dy=0;boolean navDown=false;
         for(int i=0;i<heldNavigation.size();i++){
@@ -195,6 +199,7 @@ public class PhoneShellLayout extends FrameLayout {
     private PointF local(float x,float y){
         x=(x-ox)/sx;y=(y-oy)/sy;
         if(model==PhoneModel.N8_LANDSCAPE){float oldX=x;x=y;y=850-oldX;}
+        else if(model==PhoneModel.N5320_LANDSCAPE){float oldX=x;x=y;y=932-oldX;}
         return new PointF(x,y);
     }
     private int hit(float x,float y){
@@ -260,6 +265,12 @@ public class PhoneShellLayout extends FrameLayout {
     }
     private void updateNavigation(int id,PointF point){
         NavigationTouch touch=navigationTouches.get(id);
+        if(navigation.confirm&&navigation.centerBounds.contains(point.x,point.y)){
+            touch.centerPressed=true;
+            navigationPointer(id,167);
+            return;
+        }
+        touch.centerPressed=false;
         float dx=point.x-(touch.drag?touch.origin.x:navigation.cx),dy=point.y-(touch.drag?touch.origin.y:navigation.cy);
         // Ignore small hand jitter around the joystick's touch origin.
         float deadzone=touch.drag?Math.max(5,navigation.deadzone*.5f):navigation.deadzone;
@@ -287,7 +298,7 @@ public class PhoneShellLayout extends FrameLayout {
         else if(action==MotionEvent.ACTION_UP||action==MotionEvent.ACTION_POINTER_UP){
             int id=e.getPointerId(i);pointer(id);navigationPointer(id);
             NavigationTouch touch=navigationTouches.get(id);
-            if(touch!=null&&touch.drag&&!touch.moved&&navigation.confirm){emit(167,true);emit(167,false);}
+            if(touch!=null&&touch.drag&&!touch.moved&&navigation.confirm&&!touch.centerPressed){emit(167,true);emit(167,false);}
             navigationTouches.remove(id);
             if(action==MotionEvent.ACTION_UP)performClick();
         }
