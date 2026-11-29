@@ -120,6 +120,7 @@ public class AppsListFragment extends Fragment {
     private TextView phonePicker;
     private PhoneModel selectedShell;
     private ProgressDialog appsLoadingDialog;
+    private boolean isPreconfiguredPackPickerOpen;
     private final ActivityResultLauncher<String[]> openSisLauncher = registerForActivityResult(
             FileUtils.getFilePicker(),
             this::onSisResult);
@@ -596,6 +597,7 @@ public class AppsListFragment extends Fragment {
     }
 
     private void onPreconfiguredPackZIPResult(String sourcePath) {
+        isPreconfiguredPackPickerOpen = false;
         if (sourcePath == null) {
             return;
         }
@@ -622,6 +624,11 @@ public class AppsListFragment extends Fragment {
     }
 
     private void openPreconfiguredZIPFilePicker() {
+        if (isPreconfiguredPackPickerOpen) {
+            return;
+        }
+
+        isPreconfiguredPackPickerOpen = true;
         openPreconfiguredPackZIPLauncher.launch(new String[] { "*.zip" });
     }
 
