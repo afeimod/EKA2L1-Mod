@@ -26,6 +26,13 @@
 -keep class com.github.eka2l1.emu.TlsTrust { *; }
 -keep class com.github.eka2l1.util.SparseIntArrayAdapter { *; }
 
+# JL-Mod accesses the phone shell bridge and its API through reflection.
+-keep class com.github.eka2l1.phone.PhoneModel { *; }
+-keep class com.github.eka2l1.phone.PhoneShellLayout { *; }
+-keep class com.github.eka2l1.phone.PhoneShellLayout$KeyListener { *; }
+-keep class com.github.eka2l1.phone.PhoneUi { *; }
+-keep class com.github.eka2l1.settings.AppDataStore { *; }
+
 # MIDlet classes are linked by name from converted game DEX files at runtime.
 -keep class javax.microedition.** { *; }
 -keep class com.nokia.mid.** { *; }
