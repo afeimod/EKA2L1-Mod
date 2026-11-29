@@ -5,8 +5,8 @@ import java.util.Locale;
 /** Shells are independent of ROM availability; an absent ROM never borrows another device's apps. */
 public enum PhoneModel {
     N73("Nokia N73", "S60V3", "n73", 430, 932, 47, 85, 332, 436),
-    N5320("Nokia 5320 XpressMusic", "S60V3", "5320", 430, 932, 75.5f, 95, 282, 376),
-    N5320_LANDSCAPE("Nokia 5320 XpressMusic 横屏", "S60V3", "5320", 932, 430, 95, 75.5f, 376, 282),
+    N5320("Nokia 5320 XpressMusic", "S60V3", "5320", 430, 932, 56.5f, 85.3f, 321, 427.4f),
+    N5320_LANDSCAPE("Nokia 5320 XpressMusic 横屏", "S60V3", "5320", 932, 430, 419.3f, 56.5f, 427.4f, 321),
     QD("N-Gage QD", "S60V1 / V2", "qd", 1000, 579, 354, 96, 312, 369),
     N86("Nokia N86", "S60V3 FP2", "n86", 430, 990, 48, 118, 334, 445),
     N86_MEDIA("N86 横屏", "S60V3", "n86", 1060, 490, 315, 49, 506, 381),

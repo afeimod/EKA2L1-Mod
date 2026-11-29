@@ -169,6 +169,10 @@ public class PhoneShellLayout extends FrameLayout {
         if(model==PhoneModel.N8_LANDSCAPE){c.translate(850,0);c.rotate(90);c.drawBitmap(chassis,null,new RectF(0,0,430,850),paint);}
         else if(model==PhoneModel.N5320_LANDSCAPE){c.translate(932,0);c.rotate(90);c.drawBitmap(chassis,null,new RectF(0,0,430,932),paint);}
         else c.drawBitmap(chassis,null,new RectF(0,0,model.width,model.height),paint);
+        // The 5320 chassis is the supplied complete photograph, including
+        // the sculpted keys. Its atlas contains hit masks plus full press-state
+        // patches only; drawing the masks here would replace the real caps with
+        // clipped glyph fragments.
         int dx=0,dy=0;boolean navDown=false;
         for(int i=0;i<heldNavigation.size();i++){
             int code=heldNavigation.keyAt(i);
