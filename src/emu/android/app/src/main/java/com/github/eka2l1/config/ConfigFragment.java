@@ -78,6 +78,12 @@ import yuku.ambilwarna.AmbilWarnaDialog;
 import static com.github.eka2l1.emu.Constants.*;
 
 public class ConfigFragment extends Fragment implements View.OnClickListener {
+    private CompoundButton cbTextureDump;
+    private CompoundButton cbTextureReplace;
+    private EditText etTexturePackPath;
+    private TextView tvTexturePackPaths;
+    private String defaultTexturePackPath;
+
     private final ActivityResultLauncher<String[]> openBackgroundImageLauncher = registerForActivityResult(
             FileUtils.getFilePicker(),
             this::onOpenBackgroundImageResult);
@@ -103,12 +109,6 @@ public class ConfigFragment extends Fragment implements View.OnClickListener {
                     saveParams();
                 }
             });
-
-    private CompoundButton cbTextureDump;
-    private CompoundButton cbTextureReplace;
-    private EditText etTexturePackPath;
-    private TextView tvTexturePackPaths;
-    private String defaultTexturePackPath;
 
     protected ScrollView rootContainer;
     protected EditText etScreenRefreshRate;
