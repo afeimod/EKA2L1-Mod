@@ -220,7 +220,7 @@ public class AppsListFragment extends Fragment {
     }
 
     private void choosePhone() {
-        PhoneModel[] models = {PhoneModel.N5320,PhoneModel.N73,PhoneModel.QD,PhoneModel.N8};
+        PhoneModel[] models = {PhoneModel.ULTRA,PhoneModel.N5320,PhoneModel.N73,PhoneModel.QD,PhoneModel.N8};
         String[] labels = new String[models.length];
         for (int i = 0; i < models.length; i++) labels[i] = models[i].title + " · " + models[i].platform;
         new com.github.eka2l1.phone.PhoneDialogs.PlatformBuilder(requireContext()).setTitle("选择机型")
