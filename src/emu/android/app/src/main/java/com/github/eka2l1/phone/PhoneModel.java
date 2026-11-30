@@ -41,7 +41,7 @@ public enum PhoneModel {
         com.github.eka2l1.settings.AppDataStore store=com.github.eka2l1.settings.AppDataStore.getAndroidStore();
         if(store.getBoolean(DEFAULT_MIGRATION,false))return;
         String selected=store.getString(PREF,null);
-        if(selected==null||selected.equals("N73")||selected.equals("N5320"))store.putString(PREF,"ULTRA");
+        if(selected==null||selected.equals("N73")||selected.equals("N5320"))store.putString(PREF,ULTRA.name());
         store.putBoolean(DEFAULT_MIGRATION,true);
         store.save();
     }

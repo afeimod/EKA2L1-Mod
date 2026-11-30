@@ -264,11 +264,15 @@ public class AppsListFragment extends Fragment {
     private boolean selectDefaultDevice() {
         AppDataStore store = AppDataStore.getAndroidStore();
         if (store.getString(PhoneModel.PREF, null) != null) return false;
-        store.putString(PhoneModel.PREF, "N5320"); store.save();
+        store.putString(PhoneModel.PREF, PhoneModel.ULTRA.name()); store.save();
         String[] names = Emulator.getDevices(), codes = Emulator.getDeviceFirmwareCodes();
         int preferred = -1;
         for (int i = 0; i < names.length; i++) {
-            if (codes[i].equalsIgnoreCase("RM-409") || names[i].contains("N73")) { preferred = i; break; }
+            if (codes[i].equalsIgnoreCase("RM-409")
+                    || names[i].toLowerCase(java.util.Locale.ROOT).contains("5320")) {
+                preferred = i;
+                break;
+            }
         }
         if (preferred >= 0 && preferred != Emulator.getCurrentDevice()) {
             Emulator.setCurrentDevice(preferred, false); restart(); return true;
