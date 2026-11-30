@@ -24,8 +24,8 @@ import java.util.ArrayList;
 
 /** Edits mappings for every key on each available handset shell. */
 public class PhoneKeyMapActivity extends BaseActivity {
-    private static final String[] ASSETS = {"5320", "n73", "n86", "n8", "qd"};
-    private static final String[] TITLES = {"Nokia 5320 XpressMusic", "Nokia N73", "Nokia N86", "Nokia N8", "N-Gage QD"};
+    private static final String[] ASSETS = {"ultra", "5320", "n73", "n86", "n8", "qd"};
+    private static final String[] TITLES = {"N-Gage Ultra", "Nokia 5320 XpressMusic", "Nokia N73", "Nokia N86", "Nokia N8", "N-Gage QD"};
     private int selectedModel;
     private LinearLayout rows;
 
@@ -46,6 +46,14 @@ public class PhoneKeyMapActivity extends BaseActivity {
 
         Spinner modelPicker = new Spinner(this);
         modelPicker.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, TITLES));
+        String selected = PhoneUi.getPhoneModelName();
+        String selectedAsset = PhoneModel.parse(selected).asset;
+        for (int i = 0; i < ASSETS.length; i++) {
+            if (ASSETS[i].equals(selectedAsset)) {
+                modelPicker.setSelection(i);
+                break;
+            }
+        }
         page.addView(modelPicker, new LinearLayout.LayoutParams(-1, dp(44)));
         ScrollView scroll = new ScrollView(this);
         rows = new LinearLayout(this);

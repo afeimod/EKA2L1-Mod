@@ -5,6 +5,8 @@ import java.util.Locale;
 /** Shells are independent of ROM availability; an absent ROM never borrows another device's apps. */
 public enum PhoneModel {
     N73("Nokia N73", "S60V3", "n73", 430, 932, 47, 85, 332, 436),
+    ULTRA("N-Gage Ultra", "S60V3", "ultra", 430, 932, 57, 106, 316, 414),
+    ULTRA_LANDSCAPE("N-Gage Ultra 横屏", "S60V3", "ultra", 932, 430, 412, 57, 414, 316),
     N5320("Nokia 5320 XpressMusic", "S60V3", "5320", 430, 932, 56.5f, 85.3f, 321, 427.4f),
     N5320_LANDSCAPE("Nokia 5320 XpressMusic 横屏", "S60V3", "5320", 932, 430, 419.3f, 56.5f, 427.4f, 321),
     QD("N-Gage QD", "S60V1 / V2", "qd", 1000, 579, 354, 96, 312, 369),
@@ -14,7 +16,7 @@ public enum PhoneModel {
     N8_LANDSCAPE("Nokia N8 横屏", "S60V5 / Symbian^3", "n8", 850, 430, 132, 53, 586, 324);
 
     public static final String PREF = "phone-shell";
-    private static final String DEFAULT_MIGRATION = "phone-shell-5320-default-v1";
+    private static final String DEFAULT_MIGRATION = "phone-shell-ultra-default-v2";
     public final String title, platform;
     public final float width, height;
     public final android.graphics.RectF screen;
@@ -34,12 +36,12 @@ public enum PhoneModel {
         try { return valueOf(name); } catch (Exception ignored) { return N73; }
     }
 
-    /** Promote the previous first-run N73 default while preserving other saved handset choices. */
+    /** Promote the previous first-run shell default while preserving other saved handset choices. */
     public static void migrateDefaultShell() {
         com.github.eka2l1.settings.AppDataStore store=com.github.eka2l1.settings.AppDataStore.getAndroidStore();
         if(store.getBoolean(DEFAULT_MIGRATION,false))return;
         String selected=store.getString(PREF,null);
-        if(selected==null||selected.equals("N73"))store.putString(PREF,"N5320");
+        if(selected==null||selected.equals("N73")||selected.equals("N5320"))store.putString(PREF,"ULTRA");
         store.putBoolean(DEFAULT_MIGRATION,true);
         store.save();
     }
@@ -65,17 +67,18 @@ public enum PhoneModel {
 
     public PhoneModel oriented(boolean landscape) {
         if (this == QD) return QD;
+        if (this == ULTRA || this == ULTRA_LANDSCAPE) return landscape ? ULTRA_LANDSCAPE : ULTRA;
         if (this == N5320 || this == N5320_LANDSCAPE) return landscape ? N5320_LANDSCAPE : N5320;
         if (this == N8 || this == N8_LANDSCAPE) return landscape ? N8_LANDSCAPE : N8;
         if (this == N86 || this == N86_MEDIA) return landscape ? N86_MEDIA : N86;
         return landscape ? N86_MEDIA : N73;
     }
 
-    public PhoneModel family(){return this == N8_LANDSCAPE ? N8 : this == N5320_LANDSCAPE ? N5320 : this == N86 || this == N86_MEDIA ? N73 : this;}
+    public PhoneModel family(){return this == ULTRA_LANDSCAPE ? ULTRA : this == N8_LANDSCAPE ? N8 : this == N5320_LANDSCAPE ? N5320 : this == N86 || this == N86_MEDIA ? N73 : this;}
 
     public static void applyOrientation(android.app.Activity activity){
         com.github.eka2l1.settings.AppDataStore store=com.github.eka2l1.settings.AppDataStore.getAndroidStore();
-        PhoneModel family=parse(store.getString(PREF,"N5320")).family();
+        PhoneModel family=parse(store.getString(PREF,"ULTRA")).family();
         String mode=store.getString("phone-orientation","auto");
         boolean landscape=family==QD||mode.equals("landscape");
         activity.setRequestedOrientation(landscape
@@ -85,6 +88,9 @@ public enum PhoneModel {
 
     public int findDevice(String[] names, String[] codes, boolean[] touch) {
         PhoneModel wanted=family();
+        if (wanted == ULTRA) for (int i = 0; i < names.length; i++)
+            if (codes[i].equalsIgnoreCase("RM-132") || codes[i].equalsIgnoreCase("RM-133")
+                    || names[i].toLowerCase(Locale.ROOT).contains("n73")) return i;
         if (this == N73) for (int i = 0; i < names.length; i++)
             if (codes[i].equalsIgnoreCase("RM-132") || codes[i].equalsIgnoreCase("RM-133")
                     || names[i].toLowerCase(Locale.ROOT).contains("n73")) return i;

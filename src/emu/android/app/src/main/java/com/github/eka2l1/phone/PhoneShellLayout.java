@@ -168,6 +168,7 @@ public class PhoneShellLayout extends FrameLayout {
         super.onDraw(c);c.save();c.translate(ox,oy);c.scale(sx,sy);
         if(model==PhoneModel.N8_LANDSCAPE){c.translate(850,0);c.rotate(90);c.drawBitmap(chassis,null,new RectF(0,0,430,850),paint);}
         else if(model==PhoneModel.N5320_LANDSCAPE){c.translate(932,0);c.rotate(90);c.drawBitmap(chassis,null,new RectF(0,0,430,932),paint);}
+        else if(model==PhoneModel.ULTRA_LANDSCAPE){c.translate(932,0);c.rotate(90);c.drawBitmap(chassis,null,new RectF(0,0,430,932),paint);}
         else c.drawBitmap(chassis,null,new RectF(0,0,model.width,model.height),paint);
         // The 5320 chassis is the supplied complete photograph, including
         // the sculpted keys. Its atlas contains hit masks plus full press-state
@@ -204,6 +205,7 @@ public class PhoneShellLayout extends FrameLayout {
         x=(x-ox)/sx;y=(y-oy)/sy;
         if(model==PhoneModel.N8_LANDSCAPE){float oldX=x;x=y;y=850-oldX;}
         else if(model==PhoneModel.N5320_LANDSCAPE){float oldX=x;x=y;y=932-oldX;}
+        else if(model==PhoneModel.ULTRA_LANDSCAPE){float oldX=x;x=y;y=932-oldX;}
         return new PointF(x,y);
     }
     private int hit(float x,float y){
