@@ -74,13 +74,13 @@ public enum PhoneModel {
         return landscape ? N86_MEDIA : N73;
     }
 
-    public PhoneModel family(){return this == ULTRA_LANDSCAPE ? ULTRA : this == N8_LANDSCAPE ? N8 : this == N5320_LANDSCAPE ? N5320 : this == N86 || this == N86_MEDIA ? N73 : this;}
+    public PhoneModel family(){return this == ULTRA || this == ULTRA_LANDSCAPE ? N73 : this == N8_LANDSCAPE ? N8 : this == N5320_LANDSCAPE ? N5320 : this == N86 || this == N86_MEDIA ? N73 : this;}
 
     public static void applyOrientation(android.app.Activity activity){
         com.github.eka2l1.settings.AppDataStore store=com.github.eka2l1.settings.AppDataStore.getAndroidStore();
-        PhoneModel family=parse(store.getString(PREF,"ULTRA")).family();
+        PhoneModel model=parse(store.getString(PREF,"ULTRA"));
         String mode=store.getString("phone-orientation","auto");
-        boolean landscape=family==QD||mode.equals("landscape");
+        boolean landscape=model.family()==QD||mode.equals("landscape");
         activity.setRequestedOrientation(landscape
             ? android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
             : android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
@@ -88,10 +88,7 @@ public enum PhoneModel {
 
     public int findDevice(String[] names, String[] codes, boolean[] touch) {
         PhoneModel wanted=family();
-        if (wanted == ULTRA) for (int i = 0; i < names.length; i++)
-            if (codes[i].equalsIgnoreCase("RM-132") || codes[i].equalsIgnoreCase("RM-133")
-                    || names[i].toLowerCase(Locale.ROOT).contains("n73")) return i;
-        if (this == N73) for (int i = 0; i < names.length; i++)
+        if (wanted == N73) for (int i = 0; i < names.length; i++)
             if (codes[i].equalsIgnoreCase("RM-132") || codes[i].equalsIgnoreCase("RM-133")
                     || names[i].toLowerCase(Locale.ROOT).contains("n73")) return i;
         if (this == N5320) for (int i = 0; i < names.length; i++)

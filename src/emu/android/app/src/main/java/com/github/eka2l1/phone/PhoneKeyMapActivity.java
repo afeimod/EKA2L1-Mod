@@ -1,11 +1,9 @@
 package com.github.eka2l1.phone;
 
 import android.os.Bundle;
-import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.ArrayAdapter;
-import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.Spinner;
@@ -25,7 +23,7 @@ import java.util.ArrayList;
 /** Edits mappings for every key on each available handset shell. */
 public class PhoneKeyMapActivity extends BaseActivity {
     private static final String[] ASSETS = {"ultra", "5320", "n73", "n86", "n8", "qd"};
-    private static final String[] TITLES = {"N-Gage Ultra", "Nokia 5320 XpressMusic", "Nokia N73", "Nokia N86", "Nokia N8", "N-Gage QD"};
+    private static final String[] TITLES = {"N-Gage Ultra / N73 系列", "Nokia 5320 XpressMusic", "Nokia N73", "Nokia N86", "Nokia N8", "N-Gage QD"};
     private int selectedModel;
     private LinearLayout rows;
 
@@ -80,7 +78,8 @@ public class PhoneKeyMapActivity extends BaseActivity {
                 int defaultCode = key.getInt("code");
                 String control = "key:" + i;
                 int current = PhoneKeyMappings.get(asset, control, defaultCode, false);
-                String label = key.optString("label", "按键 " + (i + 1));
+                String label = key.optString("label", "").trim();
+                if (label.isEmpty()) label = physicalKeyLabel(defaultCode, i);
                 if ("n86".equals(asset) && i >= 6 && i <= 9) label = "右侧按键 " + (i - 5);
                 addRow(label, control, defaultCode, current);
             }
@@ -99,6 +98,27 @@ public class PhoneKeyMapActivity extends BaseActivity {
         } catch (Exception e) {
             TextView error = rowText("读取机身按键失败：" + e.getMessage());
             rows.addView(error);
+        }
+    }
+
+    private String physicalKeyLabel(int code, int index) {
+        switch (code) {
+            case com.github.eka2l1.emu.Keycode.KEY_SOFT_LEFT: return "左软键";
+            case com.github.eka2l1.emu.Keycode.KEY_SOFT_RIGHT: return "右软键";
+            case com.github.eka2l1.emu.Keycode.KEY_CALL: return "拨号键";
+            case com.github.eka2l1.emu.Keycode.KEY_END: return "挂断键";
+            case com.github.eka2l1.emu.Keycode.KEY_MENU: return "菜单键";
+            case com.github.eka2l1.emu.Keycode.KEY_CLEAR: return "清除键";
+            case com.github.eka2l1.emu.Keycode.KEY_SEND: return "发送键";
+            case com.github.eka2l1.emu.Keycode.KEY_FIRE: return "确认键";
+            case com.github.eka2l1.emu.Keycode.KEY_EDIT: return "编辑键";
+            case com.github.eka2l1.emu.Keycode.KEY_VOLUME_UP: return "音量加键";
+            case com.github.eka2l1.emu.Keycode.KEY_VOLUME_DOWN: return "音量减键";
+            case com.github.eka2l1.emu.Keycode.KEY_STAR: return "* 键";
+            case com.github.eka2l1.emu.Keycode.KEY_POUND: return "# 键";
+            default:
+                if (code >= '0' && code <= '9') return (char) code + " 键";
+                return "机身功能键 " + (index + 1);
         }
     }
 
@@ -127,20 +147,21 @@ public class PhoneKeyMapActivity extends BaseActivity {
     }
 
     private void editMapping(String name, String control, int fallback, int current) {
-        EditText input = new EditText(this);
-        input.setSingleLine(true);
-        input.setInputType(InputType.TYPE_CLASS_TEXT);
-        input.setHint("键值：0-9、A、B、*、#、上/下/左/右或 0xNN");
-        input.setText(PhoneKeyMappings.label(current));
+        String[] options = PhoneKeyMappings.optionLabels(current);
+        Spinner selector = new Spinner(this);
+        selector.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, options));
+        int currentIndex = PhoneKeyMappings.optionIndex(current);
+        selector.setSelection(currentIndex < 0 ? 0 : currentIndex);
         new PhoneDialogs.SupportBuilder(this).setTitle(name)
-                .setMessage("输入要发送到模拟器的键值。方向键也可输入十六进制键码。")
-                .setView(input)
+                .setMessage("选择要发送到模拟器的诺基亚按键")
+                .setView(selector)
                 .setPositiveButton("保存", (dialog, which) -> {
                     try {
-                        PhoneKeyMappings.put(ASSETS[selectedModel], control, PhoneKeyMappings.parse(input.getText().toString()));
+                        PhoneKeyMappings.put(ASSETS[selectedModel], control,
+                                PhoneKeyMappings.optionCode(selector.getSelectedItemPosition(), current));
                         populateRows();
                     } catch (RuntimeException e) {
-                        Toast.makeText(this, "键值无效", Toast.LENGTH_SHORT).show();
+                        Toast.makeText(this, "按键映射无效", Toast.LENGTH_SHORT).show();
                     }
                 })
                 .setNeutralButton("恢复默认", (dialog, which) -> {

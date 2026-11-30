@@ -222,9 +222,13 @@ public class AppsListFragment extends Fragment {
     private void choosePhone() {
         PhoneModel[] models = {PhoneModel.ULTRA,PhoneModel.N5320,PhoneModel.N73,PhoneModel.QD,PhoneModel.N8};
         String[] labels = new String[models.length];
-        for (int i = 0; i < models.length; i++) labels[i] = models[i].title + " · " + models[i].platform;
+        int selected = java.util.Arrays.asList(models).indexOf(selectedShell.family());
+        for (int i = 0; i < models.length; i++) {
+            labels[i] = models[i].title + " · " + models[i].platform;
+            if (models[i].asset.equals(selectedShell.asset)) selected = i;
+        }
         new com.github.eka2l1.phone.PhoneDialogs.PlatformBuilder(requireContext()).setTitle("选择机型")
-                .setSingleChoiceItems(labels, java.util.Arrays.asList(models).indexOf(selectedShell.family()), (dialog, index) -> {
+                .setSingleChoiceItems(labels, selected, (dialog, index) -> {
                     dialog.dismiss(); selectedShell = models[index];
                     AppDataStore store = AppDataStore.getAndroidStore();
                     store.putString(PhoneModel.PREF, selectedShell.name()); store.save();
