@@ -24,9 +24,12 @@
 #include <services/fbs/fbs.h>
 #include <services/fbs/palette.h>
 #include <services/window/bitmap_cache.h>
+#include <services/window/bitmap_cache_convert.h>
 #include <services/window/classes/gstore.h>
 
 #include <kernel/chunk.h>
+#include <config/app_settings.h>
+#include <config/config.h>
 #include <kernel/kernel.h>
 #include <system/epoc.h>
 
@@ -37,6 +40,7 @@
 #include <utils/guest/akn.h>
 
 #include <algorithm>
+#include <limits>
 
 #include <common/buffer.h>
 #include <common/log.h>
@@ -93,6 +97,7 @@ namespace eka2l1::epoc {
         }
 
         flush_retired(builder);
+        texture_packs_.clear();
         eka2l1::drivers::command_list retrieved = builder.retrieve_command_list();
         drv->submit_command_list(retrieved);
     }
@@ -154,13 +159,10 @@ namespace eka2l1::epoc {
         std::uint32_t scan_line_size = ((bw_bmp->header_.size_pixels.x + 7) >> 3) << 2;
 
         for (std::size_t y = 0; y < bw_bmp->header_.size_pixels.y; y++) {
-            for (std::size_t x = 0; x < bw_bmp->header_.size_pixels.x / 2; x++) {
-                std::uint8_t gray_pack = original_ptr[y * scan_line_size + x];
-                std::uint8_t converted_color_comp_first = (gray_pack & 0xF) | ((gray_pack & 0xF) << 4);
-                std::uint8_t converted_color_comp_second = ((gray_pack & 0xF0) >> 4) | (gray_pack & 0xF0);
-
-                std::memset(return_ptr + y * byte_width_converted + x * 3 * 2, converted_color_comp_first, 3);
-                std::memset(return_ptr + y * byte_width_converted + x * 3 * 2 + 3, converted_color_comp_second, 3);
+            for (std::size_t x = 0; x < bw_bmp->header_.size_pixels.x; x++) {
+                const std::uint8_t gray_pack = original_ptr[y * scan_line_size + x / 2];
+                const std::uint8_t gray = ((gray_pack >> ((x & 1) * 4)) & 15) * 17;
+                std::memset(return_ptr + y * byte_width_converted + x * 3, gray, 3);
             }
         }
 
@@ -185,41 +187,14 @@ namespace eka2l1::epoc {
         }
 
         for (std::size_t y = 0; y < bw_bmp->header_.size_pixels.y; y++) {
-            for (std::size_t x = 0; x < bw_bmp->header_.size_pixels.x / skip_width; x++) {
-                switch (dsp) {
-                case epoc::display_mode::color256: {
-                    const std::uint8_t palette_index = original_ptr[y * bw_bmp->byte_width_ + x];
-                    const std::uint32_t palette_color = the_palette[palette_index];
-                    const std::size_t location = byte_width_converted * y + x * 3;
-
-                    return_ptr[location + 2] = palette_color & 0xFF;
-                    return_ptr[location + 1] = (palette_color >> 8) & 0xFF;
-                    return_ptr[location] = (palette_color >> 16) & 0xFF;
-
-                    break;
-                }
-
-                case epoc::display_mode::color16: {
-                    const std::uint8_t palette_index_for_two = original_ptr[y * bw_bmp->byte_width_ + x];
-                    const std::uint32_t palette_color_first = the_palette[palette_index_for_two & 0xFFFF];
-                    const std::uint32_t palette_color_second = the_palette[(palette_index_for_two >> 4) & 0xFFFF];
-                    const std::size_t location = byte_width_converted * y + x * 3 * 2;
-
-                    return_ptr[location + 2] = palette_color_first & 0xFF;
-                    return_ptr[location + 1] = (palette_color_first >> 8) & 0xFF;
-                    return_ptr[location] = (palette_color_first >> 16) & 0xFF;
-
-                    return_ptr[location + 5] = palette_color_second & 0xFF;
-                    return_ptr[location + 4] = (palette_color_second >> 8) & 0xFF;
-                    return_ptr[location + 3] = (palette_color_second >> 16) & 0xFF;
-                    
-                    break;
-                }
-
-                default:
-                    LOG_ERROR(SERVICE_WINDOW, "Unhandled display mode to convert {}", static_cast<int>(dsp));
-                    break;
-                }
+            for (std::size_t x = 0; x < bw_bmp->header_.size_pixels.x; x++) {
+                const auto packed = original_ptr[y * bw_bmp->byte_width_ + x / skip_width];
+                const std::uint32_t color = skip_width == 2
+                    ? the_palette_16[(packed >> ((x & 1) * 4)) & 15] : the_palette[packed];
+                const std::size_t location = byte_width_converted * y + x * 3;
+                return_ptr[location] = (color >> 16) & 0xFF;
+                return_ptr[location + 1] = (color >> 8) & 0xFF;
+                return_ptr[location + 2] = color & 0xFF;
             }
         }
 
@@ -300,7 +275,7 @@ namespace eka2l1::epoc {
 
     drivers::handle bitmap_cache::add_or_get(drivers::graphics_driver *driver, epoc::bitwise_bitmap *bmp, 
         drivers::graphics_command_builder *builder, gdi_store_command *update_cmd,
-        std::shared_ptr<drivers::handle> *snapshot) {
+        std::shared_ptr<drivers::handle> *snapshot, const std::uint32_t game_uid) {
         if (!fbss_ && kern) {
             server_ptr ss = kern->get_by_name<service::server>(epoc::get_fbs_server_name_by_epocver(
                 kern->get_epoc_version()));
@@ -333,6 +308,28 @@ namespace eka2l1::epoc {
         bool should_recreate = true;
 
         const std::uint32_t suit_bpp = get_suitable_bpp_for_bitmap(bmp);
+        // Only explicit client-owned, immutable sampling snapshots may be replaced.
+        // Backing bitmap synchronization must continue to see the guest's pixels.
+        drivers::texture_pack_options pack_options;
+        if (snapshot && game_uid && kern && kern->get_app_settings() && bmp->uid_ == epoc::bitwise_bitmap_uid) {
+            if (auto *setting = kern->get_app_settings()->get_setting(game_uid)) {
+                pack_options.dump = setting->texture_dump;
+                pack_options.replace = setting->texture_replace && driver->get_current_api() == drivers::graphic_api::opengl;
+                pack_options.root = setting->texture_pack_path.empty()
+                    ? (kern->get_config()->storage / "textures").utf8() : setting->texture_pack_path;
+            }
+        }
+        const bool use_pack = pack_options.dump || pack_options.replace;
+        const auto bitmap_hash = [&]() {
+            auto value = hash_bitwise_bitmap(bmp);
+            if (use_pack) {
+                value = XXH3_64bits_withSeed(&game_uid, sizeof(game_uid), value);
+                value = XXH3_64bits_withSeed(pack_options.root.data(), pack_options.root.size(), value);
+                value = XXH3_64bits_withSeed(&pack_options.dump, sizeof(pack_options.dump), value);
+                value = XXH3_64bits_withSeed(&pack_options.replace, sizeof(pack_options.replace), value);
+            }
+            return value;
+        };
         auto bitmap_ite = std::find(bitmaps.begin(), bitmaps.end(), bmp);
 
         if (bitmap_ite == bitmaps.end()) {
@@ -351,13 +348,13 @@ namespace eka2l1::epoc {
             }
             texture_snapshots[idx].reset();
             driver_textures[idx] = 0;
-            hash = hash_bitwise_bitmap(bmp);
+            hash = bitmap_hash();
         } else {
             // Else, get the index
             idx = std::distance(bitmaps.begin(), bitmap_ite);
 
             // Check if we should upload or not, by calculating the hash
-            hash = hash_bitwise_bitmap(bmp);
+            hash = bitmap_hash();
             should_upload = hash != (hashes[idx]);
 
             const std::uint32_t bitmap_bpp = static_cast<std::uint32_t>(bitmap_sizes[idx].first >> 32);
@@ -378,20 +375,6 @@ namespace eka2l1::epoc {
             data.do_swizz_ = false;
         }
 
-        if (should_recreate) {
-            if (texture_snapshots[idx]) {
-                texture_snapshots[idx].reset();
-            } else if (driver_textures[idx]) {
-                const std::lock_guard<std::mutex> lock(retired_->mutex);
-                retired_->handles.push_back(driver_textures[idx]);
-            }
-
-            driver_textures[idx] = drivers::create_bitmap(driver, bmp->header_.size_pixels, suit_bpp);
-            if (snapshot) {
-                texture_snapshots[idx] = retain_texture(driver_textures[idx]);
-            }
-        }
-
         if (should_upload || should_recreate) {
             char *data_pointer = reinterpret_cast<char *>(bmp->data_pointer(fbss_));
             std::uint32_t raw_size = 0;
@@ -405,6 +388,7 @@ namespace eka2l1::epoc {
                 data_pointer += header_icon->header_size_;
 
                 std::size_t pixmap_size = bmp->header_.size_pixels.x * bmp->header_.size_pixels.y * 4;
+                raw_size = static_cast<std::uint32_t>(pixmap_size);
                 pixels_per_line = bmp->header_.size_pixels.x;
 
                 const bool is_mask = header_icon->is_mask_;
@@ -549,8 +533,66 @@ namespace eka2l1::epoc {
                 }
             }
 
+            auto upload_size = bmp->header_.size_pixels;
+            auto upload_bpp = suit_bpp;
+            if (use_pack) {
+                try {
+                    auto mode = bmp->settings_.current_display_mode();
+                    if (mode == epoc::display_mode::none) {
+                        mode = bmp->settings_.initial_display_mode();
+                    }
+                    std::vector<std::uint8_t> rgba;
+                    if (bitmap_upload_to_rgba(rgba, reinterpret_cast<const std::uint8_t *>(data_pointer), raw_size,
+                            upload_size.x, upload_size.y, suit_bpp, pixels_per_line,
+                            epoc::is_display_mode_alpha(mode), mode == epoc::display_mode::color16map)) {
+                        auto replacement = texture_packs_.process(game_uid, pack_options, "fbs", 0,
+                            upload_size.x, upload_size.y, rgba.data());
+                        if (replacement && replacement->width > 0 && replacement->height > 0
+                            && replacement->width <= driver->max_texture_size() && replacement->height <= driver->max_texture_size()
+                            && replacement->rgba.size() == static_cast<std::size_t>(replacement->width) * replacement->height * 4
+                            && replacement->rgba.size() <= std::numeric_limits<std::uint32_t>::max()) {
+                            const auto replacement_size = static_cast<std::uint32_t>(replacement->rgba.size());
+                            auto replacement_data = std::make_unique<char[]>(replacement_size);
+                            for (std::size_t p = 0; p < replacement_size; p += 4) {
+                                const auto *s = replacement->rgba.data() + p;
+                                auto *d = reinterpret_cast<std::uint8_t *>(replacement_data.get()) + p;
+                                const unsigned alpha = s[3];
+                                d[0] = mode == epoc::display_mode::color16map ? (unsigned(s[2]) * alpha + 127) / 255 : s[2];
+                                d[1] = mode == epoc::display_mode::color16map ? (unsigned(s[1]) * alpha + 127) / 255 : s[1];
+                                d[2] = mode == epoc::display_mode::color16map ? (unsigned(s[0]) * alpha + 127) / 255 : s[0];
+                                d[3] = s[3];
+                            }
+                            delete[] data_pointer;
+                            data_pointer = replacement_data.release();
+                            raw_size = replacement_size;
+                            upload_size = eka2l1::vec2(replacement->width, replacement->height);
+                            upload_bpp = 32;
+                            pixels_per_line = replacement->width;
+                        }
+                    }
+                } catch (const std::exception &error) {
+                    LOG_WARN(SERVICE_WINDOW, "FBS texture pack processing failed: {}", error.what());
+                }
+            }
+
+            should_recreate = should_recreate || texture_sizes_[idx] != upload_size || texture_bpps_[idx] != upload_bpp;
+            if (should_recreate) {
+                if (texture_snapshots[idx]) {
+                    texture_snapshots[idx].reset();
+                } else if (driver_textures[idx]) {
+                    const std::lock_guard<std::mutex> lock(retired_->mutex);
+                    retired_->handles.push_back(driver_textures[idx]);
+                }
+                driver_textures[idx] = drivers::create_bitmap(driver, upload_size, upload_bpp);
+                texture_sizes_[idx] = upload_size;
+                texture_bpps_[idx] = upload_bpp;
+                if (snapshot) {
+                    texture_snapshots[idx] = retain_texture(driver_textures[idx]);
+                }
+            }
+
             if (builder) {
-                builder->update_bitmap(driver_textures[idx], data_pointer, raw_size, { 0, 0 }, bmp->header_.size_pixels, pixels_per_line, false);
+                builder->update_bitmap(driver_textures[idx], data_pointer, raw_size, { 0, 0 }, upload_size, pixels_per_line, false);
             }
 
             if (update_cmd) {
@@ -560,7 +602,7 @@ namespace eka2l1::epoc {
                 data.handle_ = driver_textures[idx];
                 data.texture_data_ = data_pointer;
                 data.pixel_per_line_ = pixels_per_line;
-                data.dim_ = bmp->header_.size_pixels;
+                data.dim_ = upload_size;
                 data.texture_size_ = raw_size;
             }
 

@@ -6,6 +6,60 @@
 #include <catch2/catch.hpp>
 #include <services/window/classes/gctx.h>
 #include <services/fbs/fbs.h>
+#include <services/window/bitmap_cache.h>
+#include <drivers/graphics/graphics.h>
+
+TEST_CASE("Retained FBS draws keep logical source cropping and mask UV dimensions", "[window][texture][fbs]") {
+    using namespace eka2l1;
+    epoc::bitwise_bitmap guest{};
+    guest.header_.size_pixels = object_size(20, 30);
+    auto retained = guest;
+    // A later guest edit cannot change an already retained draw's coordinates.
+    guest.header_.size_pixels = object_size(40, 60);
+    epoc::bitwise_bitmap mask{};
+    mask.header_.size_pixels = object_size(10, 15);
+    mask.settings_.current_display_mode(epoc::display_mode::gray256);
+    epoc::bitmap_cache cache(nullptr);
+    drivers::graphics_command_builder commands;
+    epoc::gdi_command_builder gdi(nullptr, commands, cache, drivers::filter_option::linear,
+        { 3, 4 }, 2.0f, common::region{});
+    epoc::gdi_store_command_draw_bitmap_data draw{};
+    draw.main_fbs_bitmap_ = &retained;
+    draw.mask_fbs_bitmap_ = &mask;
+    draw.main_drv_ = 17;
+    draw.mask_drv_ = 23;
+    draw.gdi_flags_ = epoc::GDI_STORE_COMMAND_MAIN_RAW | epoc::GDI_STORE_COMMAND_MASK_RAW;
+    draw.dest_rect_ = rect({ 5, 6 }, { 7, 8 });
+    draw.source_rect_ = rect({ 1, 2 }, { 7, 8 });
+    gdi.build_command_draw_bitmap(draw);
+    auto batch = commands.retrieve_command_list();
+    bool found = false;
+    for (std::size_t i = 0; i < batch.size_; ++i) {
+        const auto &command = batch.base_[i];
+        if (command.opcode_ != drivers::graphics_driver_draw_bitmap) {
+            continue;
+        }
+        found = true;
+        CHECK(command.data_[0] == 17);
+        CHECK(command.data_[1] == 23);
+        int x, y;
+        drivers::unpack_u64_to_2u32(command.data_[2], x, y);
+        CHECK(x == 16);
+        CHECK(y == 20);
+        drivers::unpack_u64_to_2u32(command.data_[4], x, y);
+        CHECK(x == 1);
+        CHECK(y == 2);
+        drivers::unpack_u64_to_2u32(command.data_[5], x, y);
+        CHECK(x == 7);
+        CHECK(y == 8);
+        drivers::unpack_u64_to_2u32(command.data_[8], x, y);
+        CHECK(x == 20);
+        CHECK(y == 30);
+    }
+    CHECK(found);
+    delete[] batch.base_;
+}
+
 
 TEST_CASE("GC origin translates destinations without moving bitmap sources or established clips", "[window]") {
     using namespace eka2l1;

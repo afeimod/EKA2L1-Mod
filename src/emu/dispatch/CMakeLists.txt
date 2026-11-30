@@ -41,6 +41,7 @@ add_library(epocdispatch
         include/dispatch/libraries/gles_shared/def.h
         include/dispatch/libraries/gles_shared/gles_shared.h
         include/dispatch/libraries/gles_shared/utils.h
+        include/dispatch/libraries/gles_shared/texture_pixels.h
         include/dispatch/libraries/gles1/def.h
         include/dispatch/libraries/gles1/gles1.h
         include/dispatch/libraries/gles1/shadergen.h
@@ -69,6 +70,7 @@ add_library(epocdispatch
         src/libraries/egl/def.cpp
         src/libraries/egl/egl.cpp
         src/libraries/gles_shared/gles_shared.cpp
+        src/libraries/gles_shared/texture_pack.cpp
         src/libraries/gles1/gles1.cpp
         src/libraries/gles1/shadergen.cpp
         src/libraries/gles1/shaderman.cpp

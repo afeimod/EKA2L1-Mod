@@ -537,7 +537,7 @@ namespace eka2l1::epoc {
         }
 
         builder_.draw_bitmap(source_bitmap_drv, mask_bitmap_drv, scaled_dest_rect, adjusted_source_rect,
-            eka2l1::vec2(0, 0), 0.0f, flags);
+            eka2l1::vec2(0, 0), 0.0f, flags, source_bitmap_bw->header_.size_pixels);
 
         if (brush_pattern) {
             builder_.set_texture_addressing_mode(source_bitmap_drv, drivers::addressing_direction::s, drivers::addressing_option::clamp_to_edge);

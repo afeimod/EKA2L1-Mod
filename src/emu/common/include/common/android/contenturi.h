@@ -75,8 +75,9 @@ namespace eka2l1::common::android {
                 }
                 file = uri_decode(parts[4].std_str());
 
-                // Sanity check file path.
-                return file.substr(root.length()) == root;
+                // Sanity check file path: it must be the selected root or a descendant.
+                return file == root || (file.size() > root.size()
+                    && file.compare(0, root.size(), root) == 0 && file[root.size()] == '/');
             } else {
                 // Invalid Content URI
                 return false;
@@ -221,7 +222,8 @@ namespace eka2l1::common::android {
             if (root.empty()) {
                 return false;
             }
-            return uri.file.substr(root.length()) == root;
+            return uri.file == root || (uri.file.size() > root.size()
+                && uri.file.compare(0, root.size(), root) == 0 && uri.file[root.size()] == '/');
         }
 
         std::string to_string() const {

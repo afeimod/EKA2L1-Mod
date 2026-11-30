@@ -33,6 +33,10 @@ The emulator *emulates* Symbian OS/N-Gage's kernel, and *reimplement* most of it
 
 - Compatibility for the games and software that can (and can't) run on the emulator can be verified [**here**](https://github.com/EKA2L1/Compatibility-List)
 
+### Custom HD textures
+
+Native GLES and supported Symbian FBS/GDI games can export textures at runtime and load per-game HD PNG replacements. Enable these options in the game's configuration; see [the texture pack guide](docs/texture-packs.md) for directory layout, supported paths, and limitations.
+
 ### Links
 
 For more information, discussion and support, please visit these links:

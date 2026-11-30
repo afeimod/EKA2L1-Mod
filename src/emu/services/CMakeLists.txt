@@ -159,6 +159,7 @@ add_library(epocservs
         include/services/window/classes/plugins/anim/clock/messagewin.h
         include/services/window/classes/plugins/anim/overall.h
         include/services/window/bitmap_cache.h
+        include/services/window/bitmap_cache_convert.h
         include/services/window/keys.h
         include/services/window/scheduler.h
         include/services/window/screen.h

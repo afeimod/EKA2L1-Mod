@@ -1183,8 +1183,12 @@ namespace eka2l1::common {
                     }
                 }
 
-                // After creating the file, we can open it?
-                int descriptor = android::open_content_uri_fd(target_file, android::open_content_uri_mode::READ);
+                // The URI provider must grant a writable descriptor. `r` silently
+                // made every SAF export fail when stdio later attempted fwrite().
+                const bool truncate = !strcmp(mode, "w") || !strcmp(mode, "wb") || !strcmp(mode, "wt");
+                const auto open_mode = truncate ? android::open_content_uri_mode::READ_WRITE_TRUNCATE
+                    : android::open_content_uri_mode::READ_WRITE;
+                int descriptor = android::open_content_uri_fd(target_file, open_mode);
                 if (descriptor < 0) {
                     return nullptr;
                 }

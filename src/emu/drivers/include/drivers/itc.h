@@ -385,10 +385,12 @@ namespace eka2l1::drivers {
          * \param origin       The origin to which the rotation is based on.
          * \param rotation     The rotation in degrees.
          * \param flags        Drawing flags.
+         * \param source_logical_size Guest sampling size for HD bitmaps; zero uses the texture size.
          */
         void draw_bitmap(drivers::handle h, drivers::handle maskh, const eka2l1::rect &dest_rect,
             const eka2l1::rect &source_rect, const eka2l1::vec2 &origin = eka2l1::vec2(0, 0),
-            const float rotation = 0.0f, const std::uint32_t flags = 0);
+            const float rotation = 0.0f, const std::uint32_t flags = 0,
+            const eka2l1::vec2 &source_logical_size = eka2l1::vec2(0, 0));
 
         /**
          * \brief Draw a rectangle with brush color.

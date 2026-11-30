@@ -27,6 +27,7 @@
 #include <common/container.h>
 #include <common/linked.h>
 #include <common/vecx.h>
+#include <drivers/graphics/texture_pack.h>
 
 #include <cstdint>
 #include <map>
@@ -143,8 +144,24 @@ namespace eka2l1::dispatch {
             std::uint32_t format;
             bool compressed;
             float scale;
+            // Original guest pixels survive HD replacement so subimage uploads can be rehashed.
+            std::shared_ptr<drivers::texture_pack_image> source;
+            bool pack_replaced = false;
+            std::uint32_t source_format = 0;
+            drivers::texture_format native_internal_format = drivers::texture_format::rgba;
+            drivers::texture_format native_format = drivers::texture_format::rgba;
+            drivers::texture_data_type native_type = drivers::texture_data_type::ubyte;
+            drivers::channel_swizzles native_swizzles = { drivers::channel_swizzle::red,
+                drivers::channel_swizzle::green, drivers::channel_swizzle::blue, drivers::channel_swizzle::alpha };
+            std::shared_ptr<std::vector<std::uint8_t>> native_compressed;
         };
         std::map<std::pair<std::uint32_t, std::int32_t>, image_info> images_;
+        bool render_target_ = false;
+
+        bool upload_texture_pack_image(eka2l1::system *sys, std::uint32_t target, std::int32_t level,
+            image_info &image);
+        void restore_texture_pack_image(std::int32_t level, image_info &image);
+        void restore_texture_pack_images(bool discard_sources = true);
         eka2l1::vec2 size_;
         gles_driver_texture_type texture_type_;
 
@@ -236,6 +253,19 @@ namespace eka2l1::dispatch {
             return texture_type_;
         }
 
+        // Full uploads consult this before recording GPU writes; an HD base owns all GPU mip levels.
+        bool prepare_texture_pack_upload(std::uint32_t target, std::int32_t level);
+        void set_texture_pack_native_format(std::uint32_t target, std::int32_t level,
+            drivers::texture_format internal_format, drivers::texture_format format,
+            drivers::texture_data_type type, const drivers::channel_swizzles &swizzles);
+
+        // Returns true when a subimage upload has been handled using the original CPU image.
+        bool capture_texture_pack(eka2l1::system *sys, std::uint32_t target, std::int32_t level,
+            std::uint32_t format, std::uint32_t type, const void *pixels, std::size_t bytes,
+            std::uint32_t alignment, bool subimage = false, int x = 0, int y = 0, int width = 0, int height = 0);
+        bool capture_compressed_texture_pack(eka2l1::system *sys, std::uint32_t target, std::int32_t level,
+            std::uint32_t format, const void *pixels, std::size_t bytes);
+
         void try_upscale();
         void sync_parameters_with_driver();
         void set_min_filter(const std::uint32_t min_filter);
@@ -301,6 +331,7 @@ namespace eka2l1::dispatch {
         std::stack<drivers::handle> buffer_pools_;
 
         common::roundabout texture_update_list_;
+        drivers::texture_pack_manager texture_packs_;
         egl_context_es_shared *issuer_ = nullptr;
 
         void return_handle_to_pool(const gles_object_type type, const drivers::handle h, const int subtype = 0);

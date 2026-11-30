@@ -421,9 +421,42 @@ public class Emulator {
         return context.getClassLoader();
     }
 
+    private static Uri resolveContentUri(Uri uri) {
+        try {
+            final String treeId = DocumentsContract.getTreeDocumentId(uri);
+            final String documentId = DocumentsContract.isDocumentUri(context, uri)
+                    ? DocumentsContract.getDocumentId(uri) : treeId;
+            if (documentId.equals(treeId)) {
+                return DocumentsContract.buildDocumentUriUsingTree(uri, treeId);
+            }
+            if (!documentId.startsWith(treeId + "/")) {
+                // Preserve already-authentic provider URIs; synthetic descendants are
+                // encoded by appending slash-separated names to the selected tree ID.
+                return uri;
+            }
+
+            DocumentFile current = DocumentFile.fromTreeUri(context, uri);
+            if (current == null) {
+                return uri;
+            }
+            for (String component : documentId.substring(treeId.length() + 1).split("/")) {
+                if (component.isEmpty()) {
+                    continue;
+                }
+                current = current.findFile(component);
+                if (current == null) {
+                    return uri;
+                }
+            }
+            return current.getUri();
+        } catch (Exception ignored) {
+            return uri;
+        }
+    }
+
     public static int openContentUri(String uriString, String mode) {
         try {
-            Uri uri = Uri.parse(uriString);
+            Uri uri = resolveContentUri(Uri.parse(uriString));
             ParcelFileDescriptor filePfd = context.getContentResolver().openFileDescriptor(uri, mode);
             if (filePfd == null) {
                 return -1;
@@ -435,10 +468,39 @@ public class Emulator {
         }
     }
 
+    private static DocumentFile contentUriDirectory(Uri uri) {
+        DocumentFile directory = DocumentFile.fromTreeUri(context, uri);
+        if (directory == null) {
+            return null;
+        }
+
+        final String treeId = DocumentsContract.getTreeDocumentId(uri);
+        final String documentId = DocumentsContract.isDocumentUri(context, uri)
+                ? DocumentsContract.getDocumentId(uri) : treeId;
+        if (documentId.equals(treeId)) {
+            return directory;
+        }
+        if (!documentId.startsWith(treeId + "/")) {
+            return null;
+        }
+
+        final String relativePath = documentId.substring(treeId.length() + 1);
+        for (String component : relativePath.split("/")) {
+            if (component.isEmpty()) {
+                continue;
+            }
+            directory = directory.findFile(component);
+            if (directory == null || !directory.isDirectory()) {
+                return null;
+            }
+        }
+        return directory;
+    }
+
     public static int contentUriCreateDirectory(String rootTreeUri, String dirName) {
         try {
             Uri uri = Uri.parse(rootTreeUri);
-            DocumentFile documentFile = DocumentFile.fromTreeUri(context, uri);
+            DocumentFile documentFile = contentUriDirectory(uri);
             if (documentFile != null) {
                 DocumentFile createdDir = documentFile.createDirectory(dirName);
                 return createdDir != null ? STORAGE_ERROR_SUCCESS : STORAGE_ERROR_UNKNOWN;
@@ -454,7 +516,7 @@ public class Emulator {
     public static int contentUriCreateFile(String rootTreeUri, String fileName) {
         try {
             Uri uri = Uri.parse(rootTreeUri);
-            DocumentFile documentFile = DocumentFile.fromTreeUri(context, uri);
+            DocumentFile documentFile = contentUriDirectory(uri);
             if (documentFile != null) {
                 // TODO: Check the file extension and choose MIME type appropriately.
                 DocumentFile createdFile = documentFile.createFile("application/octet-stream", fileName);
@@ -473,9 +535,9 @@ public class Emulator {
     @RequiresApi(api = Build.VERSION_CODES.N)
     public static int contentUriMoveFile(String srcFileUri, String srcParentDirUri, String dstParentDirUri) {
         try {
-            Uri srcUri = Uri.parse(srcFileUri);
-            Uri srcParentUri = Uri.parse(srcParentDirUri);
-            Uri dstParentUri = Uri.parse(dstParentDirUri);
+            Uri srcUri = resolveContentUri(Uri.parse(srcFileUri));
+            Uri srcParentUri = resolveContentUri(Uri.parse(srcParentDirUri));
+            Uri dstParentUri = resolveContentUri(Uri.parse(dstParentDirUri));
             return DocumentsContract.moveDocument(context.getContentResolver(), srcUri,
                     srcParentUri, dstParentUri) != null ? STORAGE_ERROR_SUCCESS : STORAGE_ERROR_UNKNOWN;
         } catch (Exception e) {
@@ -487,8 +549,8 @@ public class Emulator {
     @RequiresApi(api = Build.VERSION_CODES.N)
     public static int contentUriCopyFile(String srcFileUri, String dstParentDirUri) {
         try {
-            Uri srcUri = Uri.parse(srcFileUri);
-            Uri dstParentUri = Uri.parse(dstParentDirUri);
+            Uri srcUri = resolveContentUri(Uri.parse(srcFileUri));
+            Uri dstParentUri = resolveContentUri(Uri.parse(dstParentDirUri));
             return DocumentsContract.copyDocument(context.getContentResolver(), srcUri,
                     dstParentUri) != null ? STORAGE_ERROR_SUCCESS : STORAGE_ERROR_UNKNOWN;
         } catch (Exception e) {
@@ -499,7 +561,7 @@ public class Emulator {
 
     public static int contentUriRemoveFile(String fileName) {
         try {
-            Uri uri = Uri.parse(fileName);
+            Uri uri = resolveContentUri(Uri.parse(fileName));
             DocumentFile documentFile = DocumentFile.fromSingleUri(context, uri);
             if (documentFile != null) {
                 return documentFile.delete() ? STORAGE_ERROR_SUCCESS : STORAGE_ERROR_UNKNOWN;
@@ -514,7 +576,7 @@ public class Emulator {
 
     public static int contentUriRenameFileTo(String fileUri, String newName) {
         try {
-            Uri uri = Uri.parse(fileUri);
+            Uri uri = resolveContentUri(Uri.parse(fileUri));
             // Due to a design flaw, we can't use DocumentFile.renameTo().
             // Instead we use the DocumentsContract API directly.
             // See https://stackoverflow.com/questions/37168200/android-5-0-new-sd-card-access-api-documentfile-renameto-unsupportedoperation.
@@ -553,7 +615,7 @@ public class Emulator {
     public static String contentUriGetFileInfo(String fileName) {
         Cursor c = null;
         try {
-            Uri uri = Uri.parse(fileName);
+            Uri uri = resolveContentUri(Uri.parse(fileName));
             final ContentResolver resolver = context.getContentResolver();
             c = resolver.query(uri, columns, null, null, null);
             if (c.moveToNext()) {
@@ -586,7 +648,7 @@ public class Emulator {
     public static boolean contentUriFileExists(String fileUri) {
         Cursor c = null;
         try {
-            Uri uri = Uri.parse(fileUri);
+            Uri uri = resolveContentUri(Uri.parse(fileUri));
             c = context.getContentResolver().query(uri, new String[]
                     { DocumentsContract.Document.COLUMN_DOCUMENT_ID },
                     null, null, null);
@@ -615,7 +677,7 @@ public class Emulator {
     public static String[] listContentUriDir(String uriString) {
         Cursor c = null;
         try {
-            Uri uri = Uri.parse(uriString);
+            Uri uri = resolveContentUri(Uri.parse(uriString));
             final ContentResolver resolver = context.getContentResolver();
             final Uri childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
                     uri, DocumentsContract.getDocumentId(uri));
@@ -847,6 +909,8 @@ public class Emulator {
     public static native void setRtosLevel(int level);
 
     public static native void updateAppSetting(int uid);
+
+    public static native String getDefaultTexturePackPath();
 
     public static native int[] getScreenModeSizes();
 

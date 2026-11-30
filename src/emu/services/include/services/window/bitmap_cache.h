@@ -26,6 +26,7 @@
 #include <common/vecx.h>
 
 #include <drivers/graphics/common.h>
+#include <drivers/graphics/texture_pack.h>
 #include <drivers/itc.h>
 #include <services/fbs/bitmap.h>
 
@@ -65,6 +66,9 @@ namespace eka2l1::epoc {
         timestamps_array timestamps;
         hashes_array hashes;
         sizes_array bitmap_sizes;
+        std::array<eka2l1::vec2, MAX_CACHE_SIZE> texture_sizes_{};
+        std::array<std::uint32_t, MAX_CACHE_SIZE> texture_bpps_{};
+        drivers::texture_pack_manager texture_packs_;
         std::map<bitwise_bitmap *, std::weak_ptr<std::function<void()>>> bitmap_writers_;
 
         fbs_server *fbss_;
@@ -104,12 +108,14 @@ namespace eka2l1::epoc {
          * @param   bmp             The pointer to bitwise bitmap.
          * @param   builder         Pointer to a command builder, used for updating texture or destroying texture in sequence. NULL if not needed.
          * @param   update_cmd      Pointer to a store command that will be filled with bitmap updating plus destroying command. NULL if not needed.
+         * @param   snapshot        Retain an immutable sampling version; only these may use an HD replacement.
+         * @param   game_uid        Explicit owning client UID. Zero bypasses texture packs, including backing bitmap read/write paths.
          *
          * @returns Handle to driver's texture associated with this bitmap.
          */
         drivers::handle add_or_get(drivers::graphics_driver *driver, epoc::bitwise_bitmap *bmp,
             drivers::graphics_command_builder *builder = nullptr, gdi_store_command *update_cmd = nullptr,
-            std::shared_ptr<drivers::handle> *snapshot = nullptr);
+            std::shared_ptr<drivers::handle> *snapshot = nullptr, const std::uint32_t game_uid = 0);
 
         /**
          * \brief   Remove the bitmap from cache.

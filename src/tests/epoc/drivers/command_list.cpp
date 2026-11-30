@@ -4,6 +4,30 @@
 
 using namespace eka2l1::drivers;
 
+TEST_CASE("Bitmap draws carry logical sampling dimensions without changing rectangles", "[drivers][command-list][texture]") {
+    graphics_command_builder builder;
+    builder.draw_bitmap(17, 23, eka2l1::rect({ 3, 4 }, { 50, 60 }),
+        eka2l1::rect({ 5, 6 }, { 7, 8 }), { 0, 0 }, 0, 0, { 20, 30 });
+    builder.draw_bitmap(17, 0, {}, {});
+    auto batch = builder.retrieve_command_list();
+    REQUIRE(batch.size_ == 2);
+    CHECK(batch.base_[0].data_[0] == 17);
+    CHECK(batch.base_[0].data_[1] == 23);
+    int x, y;
+    unpack_u64_to_2u32(batch.base_[0].data_[4], x, y);
+    CHECK(x == 5);
+    CHECK(y == 6);
+    unpack_u64_to_2u32(batch.base_[0].data_[5], x, y);
+    CHECK(x == 7);
+    CHECK(y == 8);
+    unpack_u64_to_2u32(batch.base_[0].data_[8], x, y);
+    CHECK(x == 20);
+    CHECK(y == 30);
+    CHECK(batch.base_[1].data_[8] == 0);
+    delete[] batch.base_;
+}
+
+
 static command_list make_full_batch(graphics_command_builder &builder) {
     for (std::size_t i = 0; i < MAX_CAP_COMMAND_COUNT; ++i) {
         builder.create_next_command();

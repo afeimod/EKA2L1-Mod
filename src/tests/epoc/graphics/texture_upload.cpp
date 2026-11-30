@@ -2,9 +2,36 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include <catch2/catch.hpp>
 #include <drivers/graphics/texture_upload.h>
+#include <services/window/bitmap_cache_convert.h>
 #include <limits>
 
 using eka2l1::drivers::bgra8888_to_rgba;
+
+TEST_CASE("FBS texture packs canonicalize padded colour, grayscale and alpha layouts", "[graphics][texture][fbs]") {
+    using eka2l1::epoc::bitmap_upload_to_rgba;
+    std::vector<std::uint8_t> rgba;
+    const std::uint8_t bgr[]{ 3, 2, 1, 99, 6, 5, 4 };
+    REQUIRE(bitmap_upload_to_rgba(rgba, bgr, sizeof(bgr), 1, 2, 24, 0, false, false));
+    CHECK(rgba == std::vector<std::uint8_t>{ 1, 2, 3, 255, 4, 5, 6, 255 });
+    CHECK_FALSE(bitmap_upload_to_rgba(rgba, bgr, sizeof(bgr) - 1, 1, 2, 24, 0, false, false));
+    const std::uint8_t rgb444[]{ 0x23, 0x01 };
+    REQUIRE(bitmap_upload_to_rgba(rgba, rgb444, sizeof(rgb444), 1, 1, 12, 0, false, false));
+    CHECK(rgba == std::vector<std::uint8_t>{ 17, 34, 51, 255 });
+    const std::uint8_t rgb565[]{ 0xE0, 0x07 };
+    REQUIRE(bitmap_upload_to_rgba(rgba, rgb565, sizeof(rgb565), 1, 1, 16, 0, false, false));
+    CHECK(rgba == std::vector<std::uint8_t>{ 0, 255, 0, 255 });
+    const std::uint8_t gray[]{ 127 };
+    REQUIRE(bitmap_upload_to_rgba(rgba, gray, sizeof(gray), 1, 1, 8, 0, false, false));
+    CHECK(rgba == std::vector<std::uint8_t>{ 127, 127, 127, 127 });
+    const std::uint8_t premultiplied[]{ 0, 32, 64, 128, 7, 8, 9, 0 };
+    REQUIRE(bitmap_upload_to_rgba(rgba, premultiplied, sizeof(premultiplied), 2, 1, 32, 0, true, true));
+    CHECK(rgba == std::vector<std::uint8_t>{ 128, 64, 0, 128, 0, 0, 0, 0 });
+    REQUIRE(bitmap_upload_to_rgba(rgba, premultiplied, sizeof(premultiplied), 2, 1, 32, 0, false, false));
+    CHECK(rgba == std::vector<std::uint8_t>{ 64, 32, 0, 255, 9, 8, 7, 255 });
+    CHECK_FALSE(bitmap_upload_to_rgba(rgba, gray, 1, 1, 1, 8, std::numeric_limits<std::size_t>::max(), false, false));
+    CHECK_FALSE(bitmap_upload_to_rgba(rgba, gray, 1, 0, 1, 8, 0, false, false));
+}
+
 
 TEST_CASE("BGRA8888 uploads preserve channels and alpha across padded rows", "[graphics][texture]") {
     const std::vector<std::uint8_t> source{ 0, 0, 255, 128, 255, 0, 0, 255, 99, 99, 99, 99, 0, 255, 0, 64, 7, 8, 9, 0 };

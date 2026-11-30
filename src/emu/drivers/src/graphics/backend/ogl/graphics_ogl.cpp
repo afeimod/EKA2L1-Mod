@@ -654,9 +654,17 @@ namespace eka2l1::drivers {
 
         bool need_texture_flip = (flags & bitmap_draw_flag_flip);
 
+        // Only sampling uses the guest's logical dimensions. The backing texture,
+        // render targets and readbacks retain their physical dimensions.
+        eka2l1::vec2 source_logical_size;
+        unpack_u64_to_2u32(cmd.data_[8], source_logical_size.x, source_logical_size.y);
+        if (source_logical_size.x <= 0 || source_logical_size.y <= 0) {
+            source_logical_size = eka2l1::vec2(draw_texture->get_size().x, draw_texture->get_size().y);
+        }
+
         if (!source_rect.empty()) {
-            const float texel_width = 1.0f / draw_texture->get_size().x;
-            const float texel_height = 1.0f / draw_texture->get_size().y;
+            const float texel_width = 1.0f / source_logical_size.x;
+            const float texel_height = 1.0f / source_logical_size.y;
 
             // Bottom left
             verts[0].top[0] = 0.0f;
@@ -737,11 +745,11 @@ namespace eka2l1::drivers {
         }
 
         if (source_rect.size.x == 0) {
-            source_rect.size.x = draw_texture->get_size().x;
+            source_rect.size.x = source_logical_size.x;
         }
 
         if (source_rect.size.y == 0) {
-            source_rect.size.y = draw_texture->get_size().y;
+            source_rect.size.y = source_logical_size.y;
         }
 
         if (dest_rect.size.x == 0) {

@@ -43,6 +43,11 @@ namespace eka2l1::config {
         std::string filter_shader_name;
         bool child_inherit_setting;
 
+        bool texture_dump;
+        bool texture_replace;
+        // Empty selects config::state::storage / "textures".
+        std::string texture_pack_path;
+
         // Hack through game crashed around T9 log. Force *.dll and *.rsc global search to go through z:\system\t9ldb 
         // Designed for ONE (N-Gage)
         bool t9_bypass_hack;

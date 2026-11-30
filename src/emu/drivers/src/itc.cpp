@@ -358,7 +358,7 @@ namespace eka2l1::drivers {
     }
 
     void graphics_command_builder::draw_bitmap(drivers::handle h, drivers::handle maskh, const eka2l1::rect &dest_rect, const eka2l1::rect &source_rect, const eka2l1::vec2 &origin,
-        const float rotation, const std::uint32_t flags) {
+        const float rotation, const std::uint32_t flags, const eka2l1::vec2 &source_logical_size) {
         command *cmd = list_.retrieve_next();
         cmd->opcode_ = graphics_driver_draw_bitmap;
 
@@ -370,6 +370,7 @@ namespace eka2l1::drivers {
         cmd->data_[5] = PACK_2U32_TO_U64(source_rect.size.x, source_rect.size.y);
         cmd->data_[6] = PACK_2U32_TO_U64(origin.x, origin.y);
         cmd->data_[7] = (static_cast<std::uint64_t>(flags) << 32) | *reinterpret_cast<const std::uint32_t*>(&rotation);
+        cmd->data_[8] = PACK_2U32_TO_U64(source_logical_size.x, source_logical_size.y);
     }
 
     void graphics_command_builder::bind_bitmap(const drivers::handle h) {

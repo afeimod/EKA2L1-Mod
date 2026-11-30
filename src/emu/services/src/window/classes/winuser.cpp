@@ -294,10 +294,16 @@ namespace eka2l1::epoc {
                 bitwise_bitmap metadata;
                 std::shared_ptr<drivers::handle> texture;
             };
+            // Attribute texture packs to the process that owns this window session,
+            // including the existing child-process setting inheritance rule.
+            auto *client_thread = client->get_client();
+            auto *client_process = client_thread ? client_thread->owning_process() : nullptr;
+            auto *owner = client_process ? client_process->get_final_setting_process() : nullptr;
+            const std::uint32_t texture_game_uid = owner ? owner->get_uid() : 0;
             auto main_snapshot = std::make_shared<bitmap_snapshot>();
             main_snapshot->metadata = *source_bitmap_bw;
             data.main_drv_ = bcache->add_or_get(drv, source_bitmap_bw, nullptr, &new_update_command_main,
-                &main_snapshot->texture);
+                &main_snapshot->texture, texture_game_uid);
             data.main_fbs_bitmap_ = &main_snapshot->metadata;
             data.gdi_flags_ |= GDI_STORE_COMMAND_MAIN_RAW;
             command.resources_.push_back(main_snapshot);
@@ -310,7 +316,7 @@ namespace eka2l1::epoc {
                 auto mask_snapshot = std::make_shared<bitmap_snapshot>();
                 mask_snapshot->metadata = *mask_bitmap_bw;
                 data.mask_drv_ = bcache->add_or_get(drv, mask_bitmap_bw, nullptr, &new_update_command_mask,
-                    &mask_snapshot->texture);
+                    &mask_snapshot->texture, texture_game_uid);
                 data.mask_fbs_bitmap_ = &mask_snapshot->metadata;
                 data.gdi_flags_ |= GDI_STORE_COMMAND_MASK_RAW;
                 command.resources_.push_back(mask_snapshot);

@@ -26,6 +26,13 @@
 #include <QMap>
 #include <QPushButton>
 
+#include <cstdint>
+#include <optional>
+
+class QCheckBox;
+class QLabel;
+class QLineEdit;
+
 namespace Ui {
     class settings_dialog;
 }
@@ -69,6 +76,14 @@ private:
     eka2l1::system *system_;
     eka2l1::drivers::emu_controller *controller_;
     eka2l1::config::app_settings *app_settings_;
+    QCheckBox *texture_dump_checkbox_;
+    QCheckBox *texture_replace_checkbox_;
+    QLineEdit *texture_pack_path_edit_;
+    QLabel *texture_pack_paths_label_;
+    std::optional<std::uint32_t> texture_settings_uid_;
+
+    void save_texture_settings();
+    void refresh_texture_paths();
 
     QPushButton *target_bind_;
     QString target_original_text_;

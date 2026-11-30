@@ -108,7 +108,7 @@ namespace eka2l1::common::android {
 
         // PPSSPP adds an ending slash to directories before looking them up.
         // TODO: Fix that in the caller (or don't call this for directories).
-        if (fname.back() == '/')
+        if (!fname.empty() && fname.back() == '/')
             fname.pop_back();
 
         auto env = jni::environment();
@@ -127,7 +127,9 @@ namespace eka2l1::common::android {
         }
         jstring j_filename = env->NewStringUTF(fname.c_str());
         jstring j_mode = env->NewStringUTF(modeStr);
-        int fd = env->CallStaticIntMethod(emulator_clazz, open_content_uri_method_id, j_filename, j_mode);
+        const int fd = env->CallStaticIntMethod(emulator_clazz, open_content_uri_method_id, j_filename, j_mode);
+        env->DeleteLocalRef(j_filename);
+        env->DeleteLocalRef(j_mode);
         return fd;
     }
 
@@ -135,80 +137,95 @@ namespace eka2l1::common::android {
         auto env = jni::environment();
         jstring paramRoot = env->NewStringUTF(rootTreeUri.c_str());
         jstring paramDirName = env->NewStringUTF(dirName.c_str());
-
-        return storage_error_from_int(
-                env->CallStaticIntMethod(emulator_clazz, content_uri_create_directory_method_id,
-                                         paramRoot, paramDirName));
+        const int result = env->CallStaticIntMethod(emulator_clazz, content_uri_create_directory_method_id,
+            paramRoot, paramDirName);
+        env->DeleteLocalRef(paramRoot);
+        env->DeleteLocalRef(paramDirName);
+        return storage_error_from_int(result);
     }
 
     storage_error create_file(const std::string &parentTreeUri, const std::string &fileName) {
         auto env = jni::environment();
         jstring paramRoot = env->NewStringUTF(parentTreeUri.c_str());
         jstring paramFileName = env->NewStringUTF(fileName.c_str());
-        return storage_error_from_int(
-                env->CallStaticIntMethod(emulator_clazz, content_uri_create_file_method_id, paramRoot,
-                                   paramFileName));
+        const int result = env->CallStaticIntMethod(emulator_clazz, content_uri_create_file_method_id,
+            paramRoot, paramFileName);
+        env->DeleteLocalRef(paramRoot);
+        env->DeleteLocalRef(paramFileName);
+        return storage_error_from_int(result);
     }
 
     storage_error copy_file(const std::string &fileUri, const std::string &destParentUri) {
         auto env = jni::environment();
         jstring paramFileName = env->NewStringUTF(fileUri.c_str());
         jstring paramDestParentUri = env->NewStringUTF(destParentUri.c_str());
-        return storage_error_from_int(
-                env->CallStaticIntMethod(emulator_clazz, content_uri_copy_file_method_id,
-                                         paramFileName, paramDestParentUri));
+        const int result = env->CallStaticIntMethod(emulator_clazz, content_uri_copy_file_method_id,
+            paramFileName, paramDestParentUri);
+        env->DeleteLocalRef(paramFileName);
+        env->DeleteLocalRef(paramDestParentUri);
+        return storage_error_from_int(result);
     }
 
     storage_error move_file(const std::string &fileUri, const std::string &srcParentUri,
-                                  const std::string &destParentUri) {
+        const std::string &destParentUri) {
         auto env = jni::environment();
         jstring paramFileName = env->NewStringUTF(fileUri.c_str());
         jstring paramSrcParentUri = env->NewStringUTF(srcParentUri.c_str());
         jstring paramDestParentUri = env->NewStringUTF(destParentUri.c_str());
-        return storage_error_from_int(
-                env->CallStaticIntMethod(emulator_clazz, content_uri_move_file_method_id,
-                                         paramFileName, paramSrcParentUri, paramDestParentUri));
+        const int result = env->CallStaticIntMethod(emulator_clazz, content_uri_move_file_method_id,
+            paramFileName, paramSrcParentUri, paramDestParentUri);
+        env->DeleteLocalRef(paramFileName);
+        env->DeleteLocalRef(paramSrcParentUri);
+        env->DeleteLocalRef(paramDestParentUri);
+        return storage_error_from_int(result);
     }
 
     storage_error remove_file(const std::string &fileUri) {
         auto env = jni::environment();
         jstring paramFileName = env->NewStringUTF(fileUri.c_str());
-        return storage_error_from_int(
-                env->CallStaticIntMethod(emulator_clazz, content_uri_remove_file_method_id, paramFileName));
+        const int result = env->CallStaticIntMethod(emulator_clazz, content_uri_remove_file_method_id, paramFileName);
+        env->DeleteLocalRef(paramFileName);
+        return storage_error_from_int(result);
     }
 
     storage_error rename_file_to(const std::string &fileUri, const std::string &newName) {
         auto env = jni::environment();
         jstring paramFileUri = env->NewStringUTF(fileUri.c_str());
         jstring paramNewName = env->NewStringUTF(newName.c_str());
-        return storage_error_from_int(
-                env->CallStaticIntMethod(emulator_clazz, content_uri_rename_file_to_method_id,
-                                         paramFileUri, paramNewName));
+        const int result = env->CallStaticIntMethod(emulator_clazz, content_uri_rename_file_to_method_id,
+            paramFileUri, paramNewName);
+        env->DeleteLocalRef(paramFileUri);
+        env->DeleteLocalRef(paramNewName);
+        return storage_error_from_int(result);
     }
 
     std::optional<std::string> get_file_info_as_string(const std::string &fileUri) {
         auto env = jni::environment();
         jstring paramFileUri = env->NewStringUTF(fileUri.c_str());
-
-        jstring str = (jstring) env->CallStaticObjectMethod(emulator_clazz,
-                                                      content_uri_get_file_info_method_id,
-                                                      paramFileUri);
+        jstring str = static_cast<jstring>(env->CallStaticObjectMethod(emulator_clazz,
+            content_uri_get_file_info_method_id, paramFileUri));
+        env->DeleteLocalRef(paramFileUri);
         if (!str) {
             return std::nullopt;
         }
 
-        const char *charArray = env->GetStringUTFChars(str, 0);
+        const char *charArray = env->GetStringUTFChars(str, nullptr);
+        if (!charArray) {
+            env->DeleteLocalRef(str);
+            return std::nullopt;
+        }
         std::string result(charArray);
+        env->ReleaseStringUTFChars(str, charArray);
         env->DeleteLocalRef(str);
-
         return result;
     }
 
     bool file_exists(const std::string &fileUri) {
         auto env = jni::environment();
         jstring paramFileUri = env->NewStringUTF(fileUri.c_str());
-        bool exists = env->CallStaticBooleanMethod(emulator_clazz, content_uri_file_exists_method_id,
-                                                   paramFileUri);
+        const bool exists = env->CallStaticBooleanMethod(emulator_clazz, content_uri_file_exists_method_id,
+            paramFileUri);
+        env->DeleteLocalRef(paramFileUri);
         return exists;
     }
 
@@ -216,24 +233,27 @@ namespace eka2l1::common::android {
         auto env = jni::environment();
 
         jstring param = env->NewStringUTF(path.c_str());
-        jobject retval = env->CallStaticObjectMethod(emulator_clazz, list_content_uri_dir_method_id,
-                                                     param);
+        jobject retval = env->CallStaticObjectMethod(emulator_clazz, list_content_uri_dir_method_id, param);
+        env->DeleteLocalRef(param);
+        if (!retval) {
+            return {};
+        }
 
-        jobjectArray fileList = (jobjectArray) retval;
+        jobjectArray fileList = static_cast<jobjectArray>(retval);
         std::vector<std::string> items;
-
-        int size = env->GetArrayLength(fileList);
-        for (int i = 0; i < size; i++) {
-            jstring str = (jstring) env->GetObjectArrayElement(fileList, i);
-            const char *charArray = env->GetStringUTFChars(str, 0);
-            if (charArray) {  // paranoia
-                items.push_back(std::string(charArray));
+        const jsize size = env->GetArrayLength(fileList);
+        for (jsize i = 0; i < size; i++) {
+            jstring str = static_cast<jstring>(env->GetObjectArrayElement(fileList, i));
+            if (str) {
+                const char *charArray = env->GetStringUTFChars(str, nullptr);
+                if (charArray) {
+                    items.emplace_back(charArray);
+                    env->ReleaseStringUTFChars(str, charArray);
+                }
+                env->DeleteLocalRef(str);
             }
-            env->ReleaseStringUTFChars(str, charArray);
-            env->DeleteLocalRef(str);
         }
         env->DeleteLocalRef(fileList);
-
         return items;
     }
 

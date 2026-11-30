@@ -51,7 +51,14 @@
 #include <utils/locale.h>
 #include <utils/system.h>
 
+#include <QCheckBox>
 #include <QColorDialog>
+#include <QGroupBox>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QLineEdit>
+#include <QSignalBlocker>
+#include <QVBoxLayout>
 #include <QFileDialog>
 #include <QInputDialog>
 #include <QKeyEvent>
@@ -237,6 +244,55 @@ settings_dialog::settings_dialog(QWidget *parent, eka2l1::system *sys, eka2l1::d
     setAttribute(Qt::WA_DeleteOnClose);
     ui_->setupUi(this);
     ui_->settings_tab->addTab(new host_overrides_widget(configuration_, system_, this), tr("Hosts"));
+
+    auto *texture_group = new QGroupBox(tr("Texture packs (current game)"), ui_->app_config_all_widget);
+    auto *texture_layout = new QVBoxLayout(texture_group);
+    texture_dump_checkbox_ = new QCheckBox(tr("Export original textures to PNG"), texture_group);
+    texture_replace_checkbox_ = new QCheckBox(tr("Use custom HD PNG textures"), texture_group);
+    texture_pack_path_edit_ = new QLineEdit(texture_group);
+    texture_pack_path_edit_->setPlaceholderText(tr("Empty: use storage/textures"));
+    auto *texture_path_label = new QLabel(tr("Custom texture root directory (optional)"), texture_group);
+    texture_path_label->setBuddy(texture_pack_path_edit_);
+    auto *texture_path_layout = new QHBoxLayout();
+    auto *texture_browse = new QPushButton(tr("Browse..."), texture_group);
+    auto *texture_default = new QPushButton(tr("Use default"), texture_group);
+    texture_path_layout->addWidget(texture_pack_path_edit_);
+    texture_path_layout->addWidget(texture_browse);
+    texture_path_layout->addWidget(texture_default);
+    texture_pack_paths_label_ = new QLabel(texture_group);
+    texture_pack_paths_label_->setWordWrap(true);
+    texture_pack_paths_label_->setTextFormat(Qt::PlainText);
+    texture_pack_paths_label_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    auto *texture_help = new QLabel(tr("Choose the root directory, not the UID folder. Keep the exported PNG filename. Use the original size or an integer scale with the same aspect ratio; each dimension must be at most 8192 pixels. Both options are off by default. Restart the game after changes. Availability depends on the supported rendering path."), texture_group);
+    texture_help->setWordWrap(true);
+    texture_layout->addWidget(texture_dump_checkbox_);
+    texture_layout->addWidget(texture_replace_checkbox_);
+    texture_layout->addWidget(texture_path_label);
+    texture_layout->addLayout(texture_path_layout);
+    texture_layout->addWidget(texture_pack_paths_label_);
+    texture_layout->addWidget(texture_help);
+    ui_->app_config_all_widget->layout()->addWidget(texture_group);
+
+    connect(texture_dump_checkbox_, &QCheckBox::toggled, this, &settings_dialog::save_texture_settings);
+    connect(texture_replace_checkbox_, &QCheckBox::toggled, this, &settings_dialog::save_texture_settings);
+    connect(texture_pack_path_edit_, &QLineEdit::editingFinished, this, &settings_dialog::save_texture_settings);
+    connect(texture_pack_path_edit_, &QLineEdit::textChanged, this, &settings_dialog::refresh_texture_paths);
+    connect(texture_browse, &QPushButton::clicked, this, [this]() {
+        const auto uid = texture_settings_uid_;
+        if (!uid.has_value()) {
+            return;
+        }
+        const QString path = QFileDialog::getExistingDirectory(this, tr("Choose texture root directory"), texture_pack_path_edit_->text());
+        // The modal picker can process a game switch and reload these controls.
+        if (!path.isEmpty() && texture_settings_uid_ == uid) {
+            texture_pack_path_edit_->setText(path);
+            save_texture_settings();
+        }
+    });
+    connect(texture_default, &QPushButton::clicked, this, [this]() {
+        texture_pack_path_edit_->clear();
+        save_texture_settings();
+    });
 
     eka2l1::host_path current_dir;
     eka2l1::common::get_current_directory(current_dir);
@@ -957,6 +1013,12 @@ void settings_dialog::on_control_profile_choosen_another(int index) {
 }
 
 void settings_dialog::refresh_configuration_for_who(const bool clear) {
+    // Hiding the controls may emit editingFinished with the previous game's text.
+    texture_settings_uid_.reset();
+    const QSignalBlocker dump_blocker(texture_dump_checkbox_);
+    const QSignalBlocker replace_blocker(texture_replace_checkbox_);
+    const QSignalBlocker path_blocker(texture_pack_path_edit_);
+    texture_pack_paths_label_->clear();
     ui_->app_config_for_who_label->clear();
     ui_->app_config_all_widget->setVisible(false);
 
@@ -998,6 +1060,15 @@ void settings_dialog::refresh_configuration_for_who(const bool clear) {
             }
 
             eka2l1::config::app_setting *setting = app_settings_->get_setting(info->app_uid_);
+            auto *texture_setting_process = info->associated_
+                ? info->associated_->get_final_setting_process() : nullptr;
+            texture_settings_uid_ = texture_setting_process ? texture_setting_process->get_uid() : info->app_uid_;
+            auto *texture_setting = app_settings_->get_setting(*texture_settings_uid_);
+            texture_dump_checkbox_->setChecked(texture_setting && texture_setting->texture_dump);
+            texture_replace_checkbox_->setChecked(texture_setting && texture_setting->texture_replace);
+            texture_pack_path_edit_->setText(texture_setting
+                ? QString::fromStdString(texture_setting->texture_pack_path) : QString());
+            refresh_texture_paths();
 
             // Entry 0 lets the app pick; entry i + 1 pins guest screen mode i.
             ui_->app_config_screen_mode_combo_box->clear();
@@ -1029,6 +1100,41 @@ void settings_dialog::refresh_configuration_for_who(const bool clear) {
 
     if (kernel)
         kernel->unlock();
+}
+
+void settings_dialog::refresh_texture_paths() {
+    if (!texture_settings_uid_.has_value()) {
+        texture_pack_paths_label_->clear();
+        return;
+    }
+    QString root = texture_pack_path_edit_->text().trimmed();
+    if (root.isEmpty()) {
+        eka2l1::host_path current_dir;
+        eka2l1::common::get_current_directory(current_dir);
+        root = QString::fromStdString(configuration_.storage.join("textures").absolute(current_dir).utf8());
+    }
+    const QString uid = QString("%1").arg(*texture_settings_uid_, 8, 16, QLatin1Char('0')).toUpper();
+    texture_pack_paths_label_->setText(tr("Game UID: %1\nRoot: %2\nExport: <root>/%1/dump\nReplacement: <root>/%1/replacements").arg(uid, root));
+}
+
+void settings_dialog::save_texture_settings() {
+    const auto uid = texture_settings_uid_;
+    eka2l1::kernel_system *kernel = system_->get_kernel_system();
+    if (!uid.has_value() || !kernel) {
+        return;
+    }
+    kernel->lock();
+    eka2l1::config::app_setting setting;
+    if (auto *existing = app_settings_->get_setting(*uid)) {
+        setting = *existing;
+    }
+    setting.texture_dump = texture_dump_checkbox_->isChecked();
+    setting.texture_replace = texture_replace_checkbox_->isChecked();
+    setting.texture_pack_path = texture_pack_path_edit_->text().trimmed().toStdString();
+    app_settings_->add_or_replace_setting(*uid, setting);
+    kernel->unlock();
+    refresh_texture_paths();
+    emit active_app_setting_changed();
 }
 
 void settings_dialog::on_restart_requested_from_main() {

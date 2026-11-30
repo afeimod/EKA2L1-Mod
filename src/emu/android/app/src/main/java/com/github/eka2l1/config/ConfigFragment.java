@@ -27,6 +27,7 @@ import android.graphics.drawable.ColorDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.provider.DocumentsContract;
 import android.text.Editable;
 import android.text.InputFilter;
 import android.text.Spanned;
@@ -70,6 +71,7 @@ import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 import yuku.ambilwarna.AmbilWarnaDialog;
 
@@ -79,6 +81,34 @@ public class ConfigFragment extends Fragment implements View.OnClickListener {
     private final ActivityResultLauncher<String[]> openBackgroundImageLauncher = registerForActivityResult(
             FileUtils.getFilePicker(),
             this::onOpenBackgroundImageResult);
+    private final ActivityResultLauncher<Void> openTextureDirectoryLauncher = registerForActivityResult(
+            FileUtils.getNativeDirPicker(), result -> {
+                if (result != null) {
+                    Uri uri = Uri.parse(result);
+                    if ("content".equals(uri.getScheme())) {
+                        Uri treeUri = DocumentsContract.buildTreeDocumentUri(uri.getAuthority(),
+                                DocumentsContract.getTreeDocumentId(uri));
+                        try {
+                            requireContext().getContentResolver().takePersistableUriPermission(treeUri,
+                                    Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                        } catch (SecurityException e) {
+                            Toast.makeText(requireContext(), R.string.pref_texture_pack_permission_failed,
+                                    Toast.LENGTH_LONG).show();
+                            return;
+                        }
+                    }
+                    etTexturePackPath.setText(result);
+                    compatChanged = true;
+                    // Persist before onResume reloads the controls after the picker closes.
+                    saveParams();
+                }
+            });
+
+    private CompoundButton cbTextureDump;
+    private CompoundButton cbTextureReplace;
+    private EditText etTexturePackPath;
+    private TextView tvTexturePackPaths;
+    private String defaultTexturePackPath;
 
     protected ScrollView rootContainer;
     protected EditText etScreenRefreshRate;
@@ -156,6 +186,7 @@ public class ConfigFragment extends Fragment implements View.OnClickListener {
             actionBar.setTitle(path);
             ConstraintLayout systemPropertiesLayout = view.findViewById(R.id.rootSystemProperties);
             systemPropertiesLayout.setVisibility(View.GONE);
+            view.findViewById(R.id.rootTextureConfig).setVisibility(View.GONE);
         } else {
             uid = args.getLong(KEY_APP_UID, -1);
             String uidStr = Long.toHexString(uid).toUpperCase();
@@ -241,6 +272,12 @@ public class ConfigFragment extends Fragment implements View.OnClickListener {
         etScreenRefreshRate = view.findViewById(R.id.etScreenRefreshRate);
         etSystemTimeDelay = view.findViewById(R.id.etSystemTimeDelay);
         cbShouldChildInherit = view.findViewById(R.id.cbShouldChildInherit);
+        cbTextureDump = view.findViewById(R.id.cbTextureDump);
+        cbTextureReplace = view.findViewById(R.id.cbTextureReplace);
+        etTexturePackPath = view.findViewById(R.id.etTexturePackPath);
+        tvTexturePackPaths = view.findViewById(R.id.tvTexturePackPaths);
+        view.findViewById(R.id.cmdTexturePackBrowse).setOnClickListener(this);
+        view.findViewById(R.id.cmdTexturePackDefault).setOnClickListener(this);
 
         etScreenBack = view.findViewById(R.id.etScreenBack);
         cmdViewScreenBgImg = view.findViewById(R.id.cmdScreenViewBgImg);
@@ -347,6 +384,23 @@ public class ConfigFragment extends Fragment implements View.OnClickListener {
             }
         });
         cbShouldChildInherit.setOnCheckedChangeListener((buttonView, isChecked) -> compatChanged = true);
+        cbTextureDump.setOnCheckedChangeListener((buttonView, isChecked) -> compatChanged = true);
+        cbTextureReplace.setOnCheckedChangeListener((buttonView, isChecked) -> compatChanged = true);
+        etTexturePackPath.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {
+            }
+
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+                if (etTexturePackPath.isFocused()) compatChanged = true;
+                updateTexturePackPaths();
+            }
+
+            @Override
+            public void afterTextChanged(Editable s) {
+            }
+        });
 
         sbBgImgOpacity.setOnSeekBarChangeListener(getConnectedWithEditTextSeekbarChangeListener(etBgImgOpacityValue));
         etBgImgOpacityValue.addTextChangedListener(getConnectedTextWatcher(etBgImgOpacityValue, sbBgImgOpacity));
@@ -482,6 +536,11 @@ public class ConfigFragment extends Fragment implements View.OnClickListener {
             etScreenRefreshRate.setText(dataStore.getString("fps", "60"));
             etSystemTimeDelay.setText(dataStore.getString("time-delay", "0"));
             cbShouldChildInherit.setChecked(dataStore.getBoolean("should-child-inherit-setting", true));
+            cbTextureDump.setChecked(dataStore.getBoolean("texture-dump", false));
+            cbTextureReplace.setChecked(dataStore.getBoolean("texture-replace", false));
+            defaultTexturePackPath = Emulator.getDefaultTexturePackPath();
+            etTexturePackPath.setText(dataStore.getString("texture-pack-path", ""));
+            updateTexturePackPaths();
 
             loadedScreenMode = parseInt(dataStore.getString("screen-mode", "-1"));
             if (loadedScreenMode < -1) {
@@ -564,6 +623,14 @@ public class ConfigFragment extends Fragment implements View.OnClickListener {
         hideLegacyHandsetControls();
     }
 
+    private void updateTexturePackPaths() {
+        if (isProfile || defaultTexturePackPath == null) return;
+        String root = etTexturePackPath.getText().toString().trim();
+        if (root.isEmpty()) root = defaultTexturePackPath;
+        String uidText = String.format(Locale.ROOT, "%08X", uid & 0xFFFFFFFFL);
+        tvTexturePackPaths.setText(getString(R.string.pref_texture_pack_paths, uidText, root));
+    }
+
     private void hideLegacyHandsetControls() {
         // These settings cannot affect a fixed LCD and previously contradicted it.
         for (int id : new int[]{R.id.cmdScreenBack,R.id.etScreenBack,R.id.cmdScreenBgImg,
@@ -627,6 +694,9 @@ public class ConfigFragment extends Fragment implements View.OnClickListener {
                 dataStore.putString("fps", etScreenRefreshRate.getText().toString());
                 dataStore.putString("time-delay", etSystemTimeDelay.getText().toString());
                 dataStore.putBoolean("should-child-inherit-setting", cbShouldChildInherit.isChecked());
+                dataStore.putBoolean("texture-dump", cbTextureDump.isChecked());
+                dataStore.putBoolean("texture-replace", cbTextureReplace.isChecked());
+                dataStore.putString("texture-pack-path", etTexturePackPath.getText().toString().trim());
                 dataStore.putString("screen-mode", Integer.toString(spScreenMode.getSelectedItemPosition() - 1));
                 dataStore.putString("screen-upscale-method", cbUseShaderForUpscale.isChecked() ? "1" : "0");
                 String toSaveFilterName = "Default";
@@ -720,7 +790,12 @@ public class ConfigFragment extends Fragment implements View.OnClickListener {
     @Override
     public void onClick(View v) {
         int id = v.getId();
-        if (id == R.id.cmdScreenBack) {
+        if (id == R.id.cmdTexturePackBrowse) {
+            openTextureDirectoryLauncher.launch(null);
+        } else if (id == R.id.cmdTexturePackDefault) {
+            etTexturePackPath.setText("");
+            compatChanged = true;
+        } else if (id == R.id.cmdScreenBack) {
             showColorPicker(etScreenBack);
         } else if (id == R.id.cmdScreenBgImg) {
             openBackgroundImageLauncher.launch(new String[]{ ".bmp", ".png", ".jpg", ".jpeg" });

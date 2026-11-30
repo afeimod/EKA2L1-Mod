@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "80-step auto compaction",
+    "description": "Shows an expandable step-progress status above the session composer. After 80 completed model outputs, compacts older context before the next step while preserving at least the latest 10 steps and complete tool-call groups. Successful compaction resets the counter; failed attempts retain context and retry after 10 new steps. Summarization makes an extra request using the session's configured compaction model. Reuses the profile's existing compaction backend and model configuration, including its background compaction and pressure protection. An existing backend is required. Disabling this plugin stops step-based triggers. Counts are restored from history across all sessions and subagents in this profile."
+  }
+}

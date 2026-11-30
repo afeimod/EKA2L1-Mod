@@ -1,5 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="pref_texture_packs">纹理包（仅当前游戏）</string>
+    <string name="pref_texture_dump">导出原始纹理为 PNG</string>
+    <string name="pref_texture_replace">使用自定义高清 PNG 替换</string>
+    <string name="pref_texture_pack_path">自定义贴图根目录（可选）</string>
+    <string name="pref_texture_pack_path_default">留空使用存储目录下的 textures</string>
+    <string name="pref_texture_pack_browse">选择目录</string>
+    <string name="pref_texture_pack_default">使用默认目录</string>
+    <string name="pref_texture_pack_permission_failed">无法保留此目录的读写权限。原有纹理目录未更改，请选择其他目录后重试。</string>
+    <string name="pref_texture_pack_paths">游戏 UID：%1$s\n根目录：%2$s\n导出：&lt;root&gt;/%1$s/dump\n替换：&lt;root&gt;/%1$s/replacements</string>
+    <string name="pref_texture_pack_help">请选择根目录，不是 UID 文件夹。替换 PNG 须保留导出文件名，尺寸保持原样或等比整数放大，宽高均不得超过 8192 像素。两个开关默认关闭。修改后请重新启动游戏。是否生效取决于支持的渲染路径。</string>
     <string name="virtual_key_edit">编辑键</string>
     <string name="virtual_key_space">空格</string>
     <string name="virtual_key_soft_left">左软键</string>

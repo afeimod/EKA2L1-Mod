@@ -1155,6 +1155,9 @@ namespace eka2l1::dispatch {
     }
 
     void gles_driver_texture::try_upscale() {
+        // Render targets must use guest content, never the custom sampling image.
+        restore_texture_pack_images();
+        render_target_ = true;
         float scale = context().draw_surface_->backed_screen_->display_scale_factor;
 
         if (!driver_handle_) {
@@ -2223,6 +2226,9 @@ namespace eka2l1::dispatch {
             }
         }
 
+        const std::int32_t original_level = level;
+        const std::int32_t original_width = width;
+        const std::int32_t original_height = height;
         bool need_reinstantiate = true;
         bool need_set_params = false;
 
@@ -2257,6 +2263,7 @@ namespace eka2l1::dispatch {
                 return;
             }
 
+            tex->prepare_texture_pack_upload(target, 0);
             std::uint8_t *data_to_pass = decompressed_data.data();
 
             if (!tex->handle_value()) {
@@ -2295,6 +2302,7 @@ namespace eka2l1::dispatch {
             }
 
             tex->define_image(target, 0, eka2l1::vec2(width, height), internal_format, true);
+            tex->set_texture_pack_native_format(target, 0, internal_format_driver, internal_format_driver, dtype, swizz);
             if (out_size[0]) data_to_pass += out_size[0];
 
             for (std::size_t i = 1; i < out_size.size(); i++) {
@@ -2304,6 +2312,8 @@ namespace eka2l1::dispatch {
                 ctx->cmd_builder_.recreate_texture(tex->handle_value(), dimension, static_cast<std::uint8_t>(i), internal_format_driver,
                     internal_format_driver, dtype, data_to_pass, out_size[i], eka2l1::vec3(width, height, 0), 0, 1);
                 tex->define_image(target, static_cast<std::int32_t>(i), eka2l1::vec2(width, height), internal_format, true);
+                tex->set_texture_pack_native_format(target, static_cast<std::int32_t>(i),
+                    internal_format_driver, internal_format_driver, dtype, swizz);
                 if (out_size[i]) data_to_pass += out_size[i];
             }
         } else {
@@ -2344,7 +2354,17 @@ namespace eka2l1::dispatch {
                 controller.push_error(ctx, GL_INVALID_VALUE);
                 return;
             }
-            
+            if (tex->prepare_texture_pack_upload(target, level)) {
+                // Preserve guest metadata/dumps without writing a low-resolution mip to the HD backing.
+                tex->define_image(target, level, eka2l1::vec2(width, height), internal_format, true);
+                tex->set_texture_pack_native_format(target, level, internal_format_driver, internal_format_driver,
+                    drivers::texture_data_type::compressed, swizz);
+                if (tex->capture_compressed_texture_pack(sys, target, level, internal_format, data_pixels, image_size)) {
+                    return;
+                }
+                // A failed capture restored the guest texture; submit the compressed mip normally.
+            }
+
             if (!tex->handle_value()) {
                 need_set_params = true;
 
@@ -2380,10 +2400,14 @@ namespace eka2l1::dispatch {
                 tex->sync_parameters_with_driver();
             }
             tex->define_image(target, level, eka2l1::vec2(width, height), internal_format, true);
+            tex->set_texture_pack_native_format(target, level, internal_format_driver, internal_format_driver,
+                drivers::texture_data_type::compressed, swizz);
         }
 
         tex->set_internal_format(internal_format);
-        tex->set_size(eka2l1::vec2(width, height));
+        if (original_level <= 0) {
+            tex->set_size(eka2l1::vec2(original_width, original_height));
+        }
         tex->set_mipmap_generated(false);
 
         if (tex->auto_regenerate_mipmap()) {
@@ -2392,6 +2416,7 @@ namespace eka2l1::dispatch {
         }
     
         ctx->cmd_builder_.set_swizzle(tex->handle_value(), swizz[0], swizz[1], swizz[2], swizz[3]);
+        tex->capture_compressed_texture_pack(sys, target, original_level, internal_format, data_pixels, image_size);
     }
 
     BRIDGE_FUNC_LIBRARY(void, gl_tex_image_2d_emu, std::uint32_t target, std::int32_t level, std::int32_t internal_format,
@@ -2456,6 +2481,17 @@ namespace eka2l1::dispatch {
 
         const std::size_t needed_size = calculate_possible_upload_size(eka2l1::vec2(width, height), format, data_type, ctx->unpack_alignment_);
 
+        if (tex->prepare_texture_pack_upload(target, level)) {
+            tex->define_image(target, level, eka2l1::vec2(width, height), format);
+            tex->set_texture_pack_native_format(target, level, internal_format_driver, format_driver, dtype, swizzles);
+            if (tex->capture_texture_pack(sys, target, level, format, data_type, data_pixels,
+                    needed_size, ctx->unpack_alignment_)) {
+                return;
+            }
+            // A failed protected-mip capture restores the guest texture; fall through
+            // and submit this upload normally rather than losing authored mip pixels.
+        }
+
         // TODO: border is ignored!
         if (!tex->handle_value()) {
             need_set_params = true;
@@ -2490,8 +2526,11 @@ namespace eka2l1::dispatch {
         }
 
         tex->define_image(target, level, eka2l1::vec2(width, height), format);
+        tex->set_texture_pack_native_format(target, level, internal_format_driver, format_driver, dtype, swizzles);
         tex->set_internal_format(format);
-        tex->set_size(eka2l1::vec2(width, height));
+        if (level == 0) {
+            tex->set_size(eka2l1::vec2(width, height));
+        }
         tex->set_mipmap_generated(false);
 
         if (tex->auto_regenerate_mipmap()) {
@@ -2500,6 +2539,7 @@ namespace eka2l1::dispatch {
         }
 
         ctx->cmd_builder_.set_swizzle(tex->handle_value(), swizzles[0], swizzles[1], swizzles[2], swizzles[3]);
+        tex->capture_texture_pack(sys, target, level, format, data_type, data_pixels, needed_size, ctx->unpack_alignment_);
     }
     
     BRIDGE_FUNC_LIBRARY(void, gl_tex_sub_image_2d_emu, std::uint32_t target, std::int32_t level, std::int32_t xoffset,
@@ -2516,6 +2556,7 @@ namespace eka2l1::dispatch {
         if ((level < 0) || (level > GLES_EMU_MAX_TEXTURE_MIP_LEVEL) || (width < 0) || (height < 0) || (width > GLES_EMU_MAX_TEXTURE_SIZE)
             || (height > GLES_EMU_MAX_TEXTURE_SIZE) || !data_pixels) {
             controller.push_error(ctx, GL_INVALID_VALUE);
+            return;
         }
 
         const std::uint32_t error = is_format_and_data_type_ok(format, data_type);
@@ -2559,6 +2600,10 @@ namespace eka2l1::dispatch {
         get_data_type_to_upload(internal_format_driver, format_driver, dtype, swizzles, format, data_type, sys->get_graphics_driver()->is_stricted());
 
         const std::size_t needed_size = calculate_possible_upload_size(eka2l1::vec2(width, height), format, data_type, ctx->unpack_alignment_);
+        if (tex->capture_texture_pack(sys, target, level, format, data_type, data_pixels, needed_size,
+                ctx->unpack_alignment_, true, xoffset, yoffset, width, height)) {
+            return;
+        }
         ctx->cmd_builder_.update_texture(tex->handle_value(), reinterpret_cast<const char*>(data_pixels), needed_size,
             static_cast<std::uint8_t>(level), format_driver, dtype, eka2l1::vec3(xoffset, yoffset, 0), eka2l1::vec3(width, height, 0),
             0, ctx->unpack_alignment_);
@@ -2592,7 +2637,12 @@ namespace eka2l1::dispatch {
             for (int level = 1; size.x > 1 || size.y > 1; ++level) {
                 size = eka2l1::vec2(std::max(1, size.x / 2), std::max(1, size.y / 2));
                 define_image(key.first, level, size, base.format, base.compressed);
-                images_[{key.first, level}].scale = base.scale;
+                auto &image = images_[{key.first, level}];
+                image.scale = base.scale;
+                image.native_internal_format = base.native_internal_format;
+                image.native_format = base.native_format;
+                image.native_type = base.native_type;
+                image.native_swizzles = base.native_swizzles;
             }
         }
     }
@@ -2660,6 +2710,10 @@ namespace eka2l1::dispatch {
             || scaled_y + scaled_height > std::numeric_limits<int>::max()) {
             return 0;
         }
+        // Copying framebuffer pixels makes this a dynamic render target. Restore guest dimensions
+        // before the copy and stop substituting static PNG content for subsequent writes.
+        restore_texture_pack_images();
+        render_target_ = true;
         eka2l1::rect source_rect(source_pos, size);
         eka2l1::rect dest_rect(offset, size);
         source_rect.scale(scale);

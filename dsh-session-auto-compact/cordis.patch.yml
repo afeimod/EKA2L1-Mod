@@ -1,0 +1,7 @@
+- insert:
+    - id: local-session-auto-compact
+      name: '@local/dsh-session-auto-compact'
+      config:
+        threshold: 80
+        retainSteps: 10
+        retryAfterSteps: 10

@@ -92,6 +92,7 @@ add_library(drivers
         include/drivers/graphics/shader.h
         include/drivers/graphics/texture.h
         include/drivers/graphics/texture_upload.h
+        include/drivers/graphics/texture_pack.h
         include/drivers/graphics/backend/graphics_driver_shared.h
         include/drivers/input/emu_controller.h
         include/drivers/location/location.h
@@ -122,6 +123,7 @@ add_library(drivers
         src/graphics/input_desc.cpp
         src/graphics/shader.cpp
         src/graphics/texture.cpp
+        src/graphics/texture_pack.cpp
         src/graphics/backend/graphics_driver_shared.cpp
         src/sensor/backend/null/sensor_null.cpp
         src/sensor/sensor.cpp
@@ -257,7 +259,7 @@ if (NOT MSVC)
     target_compile_options(miniBAE_EMU PRIVATE -Wno-int-conversion -Wno-implicit-function-declaration)
 endif()
 
-target_link_libraries(drivers PRIVATE common glm miniBAE_EMU mbedtls)
+target_link_libraries(drivers PRIVATE common glm miniBAE_EMU mbedtls stb)
 if (APPLE)
     target_sources(drivers PRIVATE src/network/tls_trust_apple.cpp)
     target_link_libraries(drivers PRIVATE "-framework Security" "-framework CoreFoundation")

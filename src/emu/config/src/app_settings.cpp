@@ -39,6 +39,9 @@ namespace eka2l1::config {
         , screen_upscale(-1.0f)
         , screen_upscale_method(0)
         , child_inherit_setting(false)
+        , texture_dump(false)
+        , texture_replace(false)
+        , texture_pack_path()
         , t9_bypass_hack(false) {
     }
 

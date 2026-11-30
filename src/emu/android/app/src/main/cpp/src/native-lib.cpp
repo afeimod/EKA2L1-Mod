@@ -415,6 +415,15 @@ Java_com_github_eka2l1_emu_Emulator_updateAppSetting(JNIEnv *env, jclass clazz, 
     state->launcher->update_app_setting(uid);
 }
 
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_github_eka2l1_emu_Emulator_getDefaultTexturePackPath(JNIEnv *env, jclass clazz) {
+    auto control_guard = lock_debug_control();
+    eka2l1::host_path current_dir;
+    eka2l1::common::get_current_directory(current_dir);
+    const eka2l1::host_path root = state->conf.storage.join("textures").absolute(current_dir);
+    return env->NewStringUTF(root.utf8().c_str());
+}
+
 extern "C" JNIEXPORT jintArray JNICALL
 Java_com_github_eka2l1_emu_Emulator_getScreenModeSizes(JNIEnv *env, jclass clazz) {
     auto control_guard = lock_debug_control();

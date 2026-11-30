@@ -1,4 +1,14 @@
 <resources>
+    <string name="pref_texture_packs">Texture packs (this game)</string>
+    <string name="pref_texture_dump">Export original textures to PNG</string>
+    <string name="pref_texture_replace">Use custom HD PNG textures</string>
+    <string name="pref_texture_pack_path">Custom texture root directory (optional)</string>
+    <string name="pref_texture_pack_path_default">Empty: use storage/textures</string>
+    <string name="pref_texture_pack_browse">Choose directory</string>
+    <string name="pref_texture_pack_default">Use default</string>
+    <string name="pref_texture_pack_permission_failed">Could not keep read and write access to this directory. The previous texture directory is unchanged. Choose another directory and try again.</string>
+    <string name="pref_texture_pack_paths">Game UID: %1$s\nRoot: %2$s\nExport: &lt;root&gt;/%1$s/dump\nReplacement: &lt;root&gt;/%1$s/replacements</string>
+    <string name="pref_texture_pack_help">Choose the root directory, not the UID folder. Keep the exported PNG filename for replacements. Use the original size or an integer scale with the same aspect ratio; each dimension must be at most 8192 pixels. Both options are off by default. Restart the game after changes. Availability depends on the supported rendering path.</string>
     <string name="virtual_key_edit">Edit Key</string>
     <string name="virtual_key_space">Space</string>
     <string name="virtual_key_soft_left">Left soft key</string>
