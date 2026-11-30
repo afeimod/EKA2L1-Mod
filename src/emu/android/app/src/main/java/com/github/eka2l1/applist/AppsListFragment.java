@@ -264,8 +264,9 @@ public class AppsListFragment extends Fragment {
     private boolean selectDefaultDevice() {
         AppDataStore store = AppDataStore.getAndroidStore();
         if (store.getString(PhoneModel.PREF, null) != null) return false;
-        store.putString(PhoneModel.PREF, PhoneModel.ULTRA.name()); store.save();
         String[] names = Emulator.getDevices(), codes = Emulator.getDeviceFirmwareCodes();
+        if (names.length == 0) return false;
+
         int preferred = -1;
         for (int i = 0; i < names.length; i++) {
             if (codes[i].equalsIgnoreCase("RM-409")
@@ -274,8 +275,52 @@ public class AppsListFragment extends Fragment {
                 break;
             }
         }
-        if (preferred >= 0 && preferred != Emulator.getCurrentDevice()) {
-            Emulator.setCurrentDevice(preferred, false); restart(); return true;
+        if (preferred < 0) {
+            for (int i = 0; i < names.length; i++) {
+                if (codes[i].equalsIgnoreCase("RM-132") || codes[i].equalsIgnoreCase("RM-133")
+                        || names[i].toLowerCase(java.util.Locale.ROOT).contains("n73")) {
+                    preferred = i;
+                    break;
+                }
+            }
+        }
+        if (preferred < 0) {
+            java.io.File deviceFile = new java.io.File(Emulator.getEmulatorDir(), "data/devices.yml");
+            try (java.io.FileInputStream input = new java.io.FileInputStream(deviceFile)) {
+                java.util.Map<?, ?> devices = new org.yaml.snakeyaml.Yaml().load(input);
+                for (int i = 0; i < codes.length && preferred < 0; i++) {
+                    for (java.util.Map.Entry<?, ?> entry : devices.entrySet()) {
+                        if (!entry.getKey().toString().equalsIgnoreCase(codes[i])) continue;
+                        Object version = ((java.util.Map<?, ?>) entry.getValue()).get("platver");
+                        if (version != null) {
+                            String platform = version.toString().toLowerCase(java.util.Locale.ROOT);
+                            if (platform.startsWith("epoc9.1") || platform.startsWith("epoc9.2")
+                                    || platform.startsWith("epoc9.3")) {
+                                preferred = i;
+                                break;
+                            }
+                        }
+                    }
+                }
+            } catch (Exception ignored) { }
+        }
+        if (preferred < 0) {
+            for (int i = 0; i < names.length; i++) {
+                if (!PhoneModel.forDevice(names[i], codes[i], Emulator.isTouchScreenDevice(codes[i])).equals(PhoneModel.QD)) {
+                    preferred = i;
+                    break;
+                }
+            }
+        }
+        if (preferred < 0) preferred = 0;
+
+        PhoneModel shell = PhoneModel.forDevice(names[preferred], codes[preferred], Emulator.isTouchScreenDevice(codes[preferred]));
+        store.putString(PhoneModel.PREF, shell.name());
+        store.save();
+        if (preferred != Emulator.getCurrentDevice()) {
+            Emulator.setCurrentDevice(preferred, false);
+            restart();
+            return true;
         }
         return false;
     }

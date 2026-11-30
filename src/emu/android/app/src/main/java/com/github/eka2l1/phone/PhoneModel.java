@@ -36,12 +36,12 @@ public enum PhoneModel {
         try { return valueOf(name); } catch (Exception ignored) { return N73; }
     }
 
-    /** Promote the previous first-run shell default while preserving other saved handset choices. */
+    /** Move first-run shell users to the N73-family shell without replacing explicit choices. */
     public static void migrateDefaultShell() {
         com.github.eka2l1.settings.AppDataStore store=com.github.eka2l1.settings.AppDataStore.getAndroidStore();
         if(store.getBoolean(DEFAULT_MIGRATION,false))return;
         String selected=store.getString(PREF,null);
-        if(selected==null||selected.equals("N73")||selected.equals("N5320"))store.putString(PREF,ULTRA.name());
+        if("ULTRA".equals(selected))store.putString(PREF,N73.name());
         store.putBoolean(DEFAULT_MIGRATION,true);
         store.save();
     }
