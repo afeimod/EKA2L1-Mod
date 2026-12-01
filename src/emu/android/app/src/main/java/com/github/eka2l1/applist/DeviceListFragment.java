@@ -118,14 +118,26 @@ public class DeviceListFragment extends Fragment {
         deviceAdapter = new ArrayAdapter<>(getActivity(), android.R.layout.simple_list_item_1, devices);
         Spinner spDevice = view.findViewById(R.id.sp_device_list);
         spDevice.setAdapter(deviceAdapter);
-        spDevice.setSelection(Emulator.getCurrentDevice(), false);
+        final int initialDeviceSelection = Emulator.getCurrentDevice();
+        if (initialDeviceSelection >= 0 && initialDeviceSelection < deviceAdapter.getCount()) {
+            spDevice.setSelection(initialDeviceSelection, false);
+        }
         spDevice.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            private int lastPosition = initialDeviceSelection;
             @Override
             public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
+                String[] deviceNames = Emulator.getDevices();
+                String[] deviceCodes = Emulator.getDeviceFirmwareCodes();
+                if (position < 0 || position >= deviceNames.length || position >= deviceCodes.length
+                        || position != parent.getSelectedItemPosition() || position == lastPosition) {
+                    return;
+                }
+                lastPosition = position;
+                if (position == Emulator.getCurrentDevice()) return;
                 Emulator.setCurrentDevice(position, false);
-                String code = Emulator.getDeviceFirmwareCodes()[position];
+                String code = deviceCodes[position];
                 com.github.eka2l1.phone.PhoneModel shell = com.github.eka2l1.phone.PhoneModel.forDevice(
-                        Emulator.getDevices()[position], code, Emulator.isTouchScreenDevice(code));
+                        deviceNames[position], code, Emulator.isTouchScreenDevice(code));
                 com.github.eka2l1.settings.AppDataStore store = com.github.eka2l1.settings.AppDataStore.getAndroidStore();
                 store.putString(com.github.eka2l1.phone.PhoneModel.PREF, shell.name()); store.save();
                 getParentFragmentManager().setFragmentResult(KEY_RESTART, new Bundle());
@@ -179,7 +191,10 @@ public class DeviceListFragment extends Fragment {
             Emulator.rescanDevices();
 
             updateDeviceList();
-            spDevice.setSelection(Emulator.getCurrentDevice(), false);
+            int deviceSelection = Emulator.getCurrentDevice();
+            if (deviceSelection >= 0 && deviceSelection < deviceAdapter.getCount()) {
+                spDevice.setSelection(deviceSelection, false);
+            }
             getParentFragmentManager().setFragmentResult(KEY_RESTART, new Bundle());
             Toast.makeText(getContext(), R.string.completed, Toast.LENGTH_SHORT).show();
         });

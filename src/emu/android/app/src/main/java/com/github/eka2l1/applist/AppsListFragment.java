@@ -236,7 +236,7 @@ public class AppsListFragment extends Fragment {
                     String[] names = Emulator.getDevices(), codes = Emulator.getDeviceFirmwareCodes();
                     boolean[] touch = new boolean[names.length];
                     for (int i = 0; i < names.length; i++) touch[i] = Emulator.isTouchScreenDevice(codes[i]);
-                    int device = selectedShell.findDevice(names, codes, touch);
+                    int device = selectedShell.findDevice(names, codes, touch, Emulator.getCurrentDevice());
                     if (device < 0) { updatePhone(false, "系统未安装");
                         new com.github.eka2l1.phone.PhoneDialogs.PlatformBuilder(requireContext()).setTitle("对应系统未安装")
                                 .setMessage("外观已切换。导入该机型的 ROM / RPKG 后即可显示和运行它的软件。")
@@ -257,7 +257,7 @@ public class AppsListFragment extends Fragment {
         boolean same = selectedShell.isCompatibleWith(actual);
         boolean[] touch = new boolean[names.length];
         for (int i = 0; i < names.length; i++) touch[i] = Emulator.isTouchScreenDevice(codes[i]);
-        if (!same && selectedShell.findDevice(names, codes, touch) < 0) { updatePhone(false, "系统未安装"); return; }
+        if (!same && selectedShell.findDevice(names, codes, touch, Emulator.getCurrentDevice()) < 0) { updatePhone(false, "系统未安装"); return; }
         if (!same) { selectedShell = actual; store.putString(PhoneModel.PREF, actual.name()); store.save(); }
         updatePhone(true, names[id]);
     }

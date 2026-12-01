@@ -6,6 +6,9 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
+#include <string>
+#include <string_view>
 
 namespace eka2l1 {
     class fbs_server;
@@ -15,6 +18,29 @@ namespace eka2l1 {
         struct texture_pack_options;
         class texture_pack_manager;
     }
+
+    /** Only positively identified framework resources are excluded. ROM and
+     * shared/private game directories are not rejected merely by location. */
+    bool is_shared_texture_resource_path(std::u16string_view path);
+
+    /** Synchronous, optional extraction of files actually read by a guest.
+     * Recognizes PNG/JPEG and direct/embedded MBM, never guest surfaces.
+     * A bounded set of process-instance/UID/root scopes prevents repeated reads
+     * or malformed files from causing unbounded export work. No guest object or
+     * file pointer is retained. All stream positions and exceptions are isolated.
+     */
+    class texture_resource_file_exporter {
+    public:
+        texture_resource_file_exporter();
+        ~texture_resource_file_exporter();
+        void export_file(fbs_server *serv, common::ro_stream &stream,
+            std::u16string_view path, std::uint32_t uid, std::uint64_t process_instance,
+            const drivers::texture_pack_options &options) noexcept;
+
+    private:
+        struct state;
+        std::unique_ptr<state> state_;
+    };
 
     struct texture_resource_scan_limits {
         std::size_t max_bitmaps = 4096;

@@ -681,6 +681,35 @@ namespace eka2l1 {
             }
         }
 
+        // Resolve settings from the IPC caller, using the same inheritance rule
+        // as GLES and the window session. The FBS server/current thread is not
+        // the game. This observer also runs when shared_bitmaps already has it.
+        bool track_resource = false;
+        try {
+            auto *process = ctx->msg->own_thr->owning_process();
+            auto *owner = process ? process->get_final_setting_process() : nullptr;
+            const std::uint32_t uid = owner ? owner->get_uid() : 0;
+            auto *settings = fbss->kern->get_app_settings();
+            auto *setting = settings && uid ? settings->get_setting(uid) : nullptr;
+            if (setting && (setting->texture_dump || setting->texture_replace)
+                && !is_shared_texture_resource_path(source->file_name().utf16())) {
+                track_resource = true;
+                if (setting->texture_dump) {
+                    drivers::texture_pack_options options;
+                    options.dump = true;
+                    options.root = setting->texture_pack_path.empty()
+                        ? (fbss->kern->get_config()->storage / "textures").utf8() : setting->texture_pack_path;
+                    LOG_TRACE(SERVICE_FBS, "Texture resource caller UID={:08X}, settings UID={:08X}, process={}",
+                        process->get_uid(), uid, process->unique_id());
+                    eka2l1::ro_file_stream stream(source);
+                    fbss->texture_resource_exporter_.export_file(fbss, stream, source->file_name().utf16(),
+                        uid, process->unique_id(), options);
+                }
+            }
+        } catch (...) {
+            // Optional export must not change guest bitmap IPC results.
+        }
+
         if (!bmp) {
             // Let's load the MBM from file first
             // Some OS version request to load MBM inside AIF, so we do a check too (S80)
@@ -692,7 +721,6 @@ namespace eka2l1 {
             std::uint32_t aif_v2_uid = 0;
             static constexpr std::uint32_t expected_aifv2_uid = 0x101FB032;
 
-            std::uint64_t mbm_base_offset = 0;
             bool found_embedded = false;
 
             if ((stream.read(&aif_v2_uid, 4) == 4) && (aif_v2_uid == expected_aifv2_uid)) {
@@ -705,7 +733,6 @@ namespace eka2l1 {
                             stream.size() - ptr_start);
 
                         stream_for_mbm_read = ref_stream.get();
-                        mbm_base_offset = ptr_start;
                         found_embedded = true;
                     }
                 }
@@ -727,34 +754,6 @@ namespace eka2l1 {
             if (!mbmf_.is_header_loaded(load_options->bitmap_id)) {
                 ctx->complete(epoc::error_not_found);
                 return;
-            }
-
-            // Export the original table, independently of the index requested by the game.
-            // Keep this optional work outside the requested bitmap's IPC error path.
-            try {
-                auto *process = ctx->msg->own_thr->owning_process();
-                auto *settings = fbss->kern->get_app_settings();
-                const std::uint32_t uid = process ? process->get_uid() : 0;
-                auto *setting = settings && uid ? settings->get_setting(uid) : nullptr;
-                if (setting && setting->texture_dump) {
-                    drivers::texture_pack_options options;
-                    options.dump = true;
-                    options.root = setting->texture_pack_path.empty()
-                        ? (fbss->kern->get_config()->storage / "textures").utf8() : setting->texture_pack_path;
-                    const auto scan_key = fmt::format("{}:{}:{}:{}:{}:{}", uid, process->unique_id(),
-                        options.root, common::ucs2_to_utf8(source->file_name()), stream.size(), mbm_base_offset);
-                    bool scan = false;
-                    {
-                        const std::lock_guard<std::mutex> guard(fbss->texture_resource_scan_mutex_);
-                        scan = fbss->texture_resource_scans_.insert(scan_key).second;
-                    }
-                    if (scan) {
-                        export_texture_resource_table(fbss, stream, mbm_base_offset, mbmf_,
-                            uid, options, fbss->texture_packs_);
-                    }
-                }
-            } catch (const std::exception &error) {
-                LOG_WARN(SERVICE_FBS, "Optional bitmap resource export failed: {}", error.what());
             }
 
             // With doing that, we can now finally start loading to bitmap properly. So let's do it,
@@ -811,13 +810,20 @@ namespace eka2l1 {
             bws_bmp->header_.compression = epoc::bitmap_file_no_compression;
             bws_bmp->compressed_in_ram_ = false;
             bws_bmp->post_construct(fbss);
-            fbss->track_texture_resource_bitmap(bws_bmp);
 
             bmp = make_new<fbsbitmap>(fbss, bws_bmp, static_cast<bool>(load_options->share), support_dirty_bitmap);
         }
 
         if (load_options->share && !already_cache) {
             fbss->shared_bitmaps.emplace(cache_info_, bmp);
+        }
+
+        if (track_resource && !already_cache) {
+            try {
+                fbss->track_texture_resource_bitmap(bmp->bitmap_, source->file_name().utf16());
+            } catch (...) {
+                // Tracking is optional even if allocation/fingerprinting fails.
+            }
         }
 
         // Now writes the bitmap info in
@@ -1154,14 +1160,16 @@ namespace eka2l1 {
         }
     }
 
-    void fbs_server::track_texture_resource_bitmap(epoc::bitwise_bitmap *bitmap) {
+    void fbs_server::track_texture_resource_bitmap(epoc::bitwise_bitmap *bitmap, std::u16string_view source_path) {
+        if (is_shared_texture_resource_path(source_path)) return;
         texture_resource_bitmap_fingerprint fingerprint;
         if (!make_texture_resource_fingerprint(this, bitmap, fingerprint)) {
             return;
         }
 
         const std::lock_guard<std::mutex> guard(texture_resource_origins_mutex_);
-        texture_resource_origins_[bitmap] = fingerprint;
+        fingerprint.source_path = std::u16string(source_path);
+        texture_resource_origins_[bitmap] = std::move(fingerprint);
     }
 
     void fbs_server::forget_texture_resource_bitmap(epoc::bitwise_bitmap *bitmap) {
@@ -1181,6 +1189,7 @@ namespace eka2l1 {
             if (found == texture_resource_origins_.end()) {
                 return false;
             }
+            if (is_shared_texture_resource_path(found->second.source_path)) return false;
             expected = found->second;
         }
 
@@ -1204,7 +1213,8 @@ namespace eka2l1 {
         // The bitmap could have been unregistered/re-registered while hashing.
         const std::lock_guard<std::mutex> guard(texture_resource_origins_mutex_);
         const auto found = texture_resource_origins_.find(bitmap);
-        return found != texture_resource_origins_.end() && found->second.matches(expected);
+        return found != texture_resource_origins_.end() && found->second.matches(expected)
+            && found->second.source_path == expected.source_path;
     }
 
     bool fbs_server::free_bitmap(fbsbitmap *bmp) {

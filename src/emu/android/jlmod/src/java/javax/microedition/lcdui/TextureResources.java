@@ -10,10 +10,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
-import java.security.MessageDigest;
 import java.util.HashSet;
-import java.util.Locale;
-import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -66,16 +63,9 @@ public final class TextureResources {
     static Session currentSession() { return activeSession; }
 
     public static synchronized void configure(File workDir, String rawAppId) {
-        File root = workDir == null ? null : new File(new File(workDir, "textures"), safeAppId(rawAppId));
-        Properties settings = new Properties();
-        if (root != null) {
-            try (FileInputStream in = new FileInputStream(new File(root, "settings.properties"))) {
-                settings.load(in);
-            } catch (IOException ignored) { }
-        }
+        TextureOptions options = TextureOptions.load(workDir, rawAppId);
         // Resources from the previous game must not be reused before the next loader is ready.
-        activeSession = new Session(root, null, Boolean.parseBoolean(settings.getProperty("dump", "false")),
-                Boolean.parseBoolean(settings.getProperty("replace", "false")));
+        activeSession = new Session(options.root(), null, options.isDumpEnabled(), options.isReplaceEnabled());
     }
 
     /** Called after AppClassLoader has installed this MIDlet's resource source, including on restart. */
@@ -87,18 +77,7 @@ public final class TextureResources {
 
     /** Restricts ids to one safe directory component. Kept pure for independent verification. */
     public static String safeAppId(String value) {
-        if (value == null || value.trim().isEmpty()) return "app";
-        String raw = value.trim();
-        String safe = raw.replaceAll("[^A-Za-z0-9._-]", "_");
-        while (safe.startsWith(".")) safe = safe.substring(1);
-        if (safe.isEmpty()) safe = "app";
-        try {
-            byte[] digest = MessageDigest.getInstance("SHA-256").digest(raw.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-            StringBuilder suffix = new StringBuilder();
-            for (int i = 0; i < 4; i++) suffix.append(String.format(Locale.ROOT, "%02x", digest[i]));
-            safe = (safe.length() > 80 ? safe.substring(0, 80) : safe) + "-" + suffix;
-        } catch (Exception ignored) { }
-        return safe.length() > 96 ? safe.substring(0, 96) : safe;
+        return TextureOptions.safeAppId(value);
     }
 
     public static boolean isDumpEnabled() { return activeSession.dump; }
@@ -114,21 +93,7 @@ public final class TextureResources {
     public static synchronized void setOptions(boolean dump, boolean replace) throws IOException {
         Session old = activeSession;
         if (old.root == null) throw new IOException("Game texture directory unavailable");
-        if (!old.root.isDirectory() && !old.root.mkdirs()) throw new IOException("Can't create " + old.root);
-        Properties settings = new Properties();
-        settings.setProperty("dump", Boolean.toString(dump));
-        settings.setProperty("replace", Boolean.toString(replace));
-        File temp = File.createTempFile("settings-", ".tmp", old.root);
-        try {
-            try (FileOutputStream out = new FileOutputStream(temp)) {
-                settings.store(out, "JL-Mod per-game texture options");
-                out.getFD().sync();
-            }
-            if (!temp.renameTo(new File(old.root, "settings.properties")))
-                throw new IOException("Can't commit texture options");
-        } finally {
-            if (temp.exists() && !temp.delete()) Log.w(TAG, "Can't remove temporary settings file");
-        }
+        TextureOptions.save(old.root, dump, replace);
         activeSession = new Session(old.root, old.resources, dump, replace);
         startScanLocked(activeSession);
     }

@@ -507,21 +507,21 @@ public class MicroActivity extends AppCompatActivity {
 		MenuInflater inflater = getMenuInflater();
 		inflater.inflate(R.menu.jlmod_midlet_displayable, menu);
 		if (actionBarEnabled) {
-			menu.findItem(R.id.action_ime_keyboard).setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS);
-			menu.findItem(R.id.action_take_screenshot).setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS);
+			MidletMenu.showAsAction(menu, R.id.action_ime_keyboard, MenuItem.SHOW_AS_ACTION_ALWAYS);
+			MidletMenu.showAsAction(menu, R.id.action_take_screenshot, MenuItem.SHOW_AS_ACTION_ALWAYS);
 		}
 		if (inputMethodManager == null) {
-			menu.findItem(R.id.action_ime_keyboard).setVisible(false);
+			MidletMenu.visible(menu, R.id.action_ime_keyboard, false);
 		}
 		if (isEmbeddedInEka2l1()) {
-			menu.findItem(R.id.action_lock_orientation).setVisible(false);
-			menu.findItem(R.id.action_save_log).setVisible(false);
+			MidletMenu.visible(menu, R.id.action_lock_orientation, false);
+			MidletMenu.visible(menu, R.id.action_save_log, false);
 			menu.setGroupVisible(R.id.action_group_canvas, false);
 			menu.add(Menu.NONE, MENU_PHONE_MODEL, Menu.NONE, "机型");
 			menu.add(Menu.NONE, MENU_PHONE_ORIENTATION, Menu.NONE, "屏幕方向");
 		}
 		if (ContextHolder.getVk() == null) {
-			menu.findItem(R.id.action_submenu_vk).setVisible(false);
+			MidletMenu.visible(menu, R.id.action_submenu_vk, false);
 		}
 		return true;
 	}
@@ -537,15 +537,17 @@ public class MicroActivity extends AppCompatActivity {
 
 	@Override
 	public boolean onPrepareOptionsMenu(Menu menu) {
+		MidletMenu.checked(menu, R.id.action_texture_dump, TextureResources.isDumpEnabled());
+		MidletMenu.checked(menu, R.id.action_texture_replace, TextureResources.isReplaceEnabled());
 		if (isEmbeddedInEka2l1()) {
 			menu.setGroupVisible(R.id.action_group_canvas, false);
-			menu.findItem(R.id.action_layout_edit_finish).setVisible(false);
+			MidletMenu.visible(menu, R.id.action_layout_edit_finish, false);
 		} else if (current instanceof Canvas) {
 			menu.setGroupVisible(R.id.action_group_canvas, true);
 			VirtualKeyboard vk = ContextHolder.getVk();
 			if (vk != null) {
 				boolean visible = vk.getLayoutEditMode() != VirtualKeyboard.LAYOUT_EOF;
-				menu.findItem(R.id.action_layout_edit_finish).setVisible(visible);
+				MidletMenu.visible(menu, R.id.action_layout_edit_finish, visible);
 			}
 		} else {
 			menu.setGroupVisible(R.id.action_group_canvas, false);
@@ -567,6 +569,17 @@ public class MicroActivity extends AppCompatActivity {
 			showExitConfirmation();
 		} else if (id == R.id.action_save_log) {
 			saveLog();
+		} else if (id == R.id.action_texture_dump || id == R.id.action_texture_replace) {
+			try {
+				TextureResources.setOptions(id == R.id.action_texture_dump
+						? !TextureResources.isDumpEnabled() : TextureResources.isDumpEnabled(),
+						id == R.id.action_texture_replace
+						? !TextureResources.isReplaceEnabled() : TextureResources.isReplaceEnabled());
+				invalidateOptionsMenu();
+				Toast.makeText(this, "纹理设置已保存，请完全退出并重启游戏", Toast.LENGTH_LONG).show();
+			} catch (IOException e) {
+				Toast.makeText(this, "纹理设置保存失败: " + e.getMessage(), Toast.LENGTH_LONG).show();
+			}
 		} else if (id == R.id.action_texture_options) {
 			showTextureOptions();
 		} else if (id == R.id.action_lock_orientation) {

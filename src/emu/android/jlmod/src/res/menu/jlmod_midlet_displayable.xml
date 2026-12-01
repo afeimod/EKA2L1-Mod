@@ -3,6 +3,17 @@
         android:id="@+id/action_exit_midlet"
         android:title="@string/jlmod_exit" />
     <item
+        android:id="@+id/action_save_log"
+        android:title="保存运行日志" />
+    <item
+        android:id="@+id/action_texture_dump"
+        android:title="导出游戏内部贴图（PNG）"
+        android:checkable="true" />
+    <item
+        android:id="@+id/action_texture_replace"
+        android:title="加载高清纹理包"
+        android:checkable="true" />
+    <item
         android:id="@+id/action_texture_options"
         android:title="纹理资源导出 / 高清替换" />
     <item

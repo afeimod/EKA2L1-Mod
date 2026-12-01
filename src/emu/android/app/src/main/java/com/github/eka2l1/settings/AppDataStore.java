@@ -38,6 +38,7 @@ import java.io.FileWriter;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 
@@ -47,6 +48,8 @@ public class AppDataStore extends PreferenceDataStore {
     private final Yaml yaml;
     private final File configFile;
     private Map<String, Object> configMap = new HashMap<>();
+    private final Set<String> dirtyKeys = new HashSet<>();
+    private static final Object SAVE_LOCK = new Object();
 
     private AppDataStore(File file) {
         DumperOptions options = new DumperOptions();
@@ -57,14 +60,25 @@ public class AppDataStore extends PreferenceDataStore {
         StringResolver resolver = new StringResolver();
         yaml = new Yaml(constructor, representer, options, resolver);
         configFile = file;
-        if (configFile.exists()) {
-            try {
-                FileInputStream fis = new FileInputStream(configFile);
-                configMap = yaml.load(fis);
-                fis.close();
-            } catch (IOException e) {
-                e.printStackTrace();
+        try {
+            configMap = readConfig();
+        } catch (Exception e) {
+            e.printStackTrace();
+            configMap = new HashMap<>();
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> readConfig() throws IOException {
+        if (!configFile.exists()) {
+            return new HashMap<>();
+        }
+        try (FileInputStream fis = new FileInputStream(configFile)) {
+            Object loaded = yaml.load(fis);
+            if (!(loaded instanceof Map)) {
+                return new HashMap<>();
             }
+            return new HashMap<>((Map<String, Object>) loaded);
         }
     }
 
@@ -124,37 +138,51 @@ public class AppDataStore extends PreferenceDataStore {
         return v != null ? v : defValues;
     }
 
+    private void markDirty(String key) {
+        if (key == null) {
+            throw new IllegalArgumentException("Configuration key must not be null");
+        }
+        dirtyKeys.add(key);
+    }
+
     @Override
     public void putBoolean(String key, boolean value) {
+        markDirty(key);
         configMap.put(key, value);
     }
 
     @Override
     public void putFloat(String key, float value) {
+        markDirty(key);
         configMap.put(key, value);
     }
 
     @Override
     public void putInt(String key, int value) {
+        markDirty(key);
         configMap.put(key, value);
     }
 
     @Override
     public void putLong(String key, long value) {
+        markDirty(key);
         configMap.put(key, value);
     }
 
     @Override
     public void putString(String key, String value) {
+        markDirty(key);
         configMap.put(key, value);
     }
 
     @Override
     public void putStringSet(String key, Set<String> values) {
+        markDirty(key);
         configMap.put(key, values);
     }
 
     public void putArrayList(String key, ArrayList<?> values) {
+        markDirty(key);
         configMap.put(key, values);
     }
 
@@ -172,16 +200,34 @@ public class AppDataStore extends PreferenceDataStore {
     }
 
     public void putStringMap(String key, Map<String, String> values) {
-        configMap.put(key, new HashMap<>(values));
+        markDirty(key);
+        configMap.put(key, values == null ? null : new HashMap<>(values));
     }
 
     public boolean save() {
-        try (FileWriter fileWriter = new FileWriter(configFile)) {
-            yaml.dump(configMap, fileWriter);
-            return true;
-        } catch (IOException e) {
-            e.printStackTrace();
-            return false;
+        synchronized (SAVE_LOCK) {
+            if (dirtyKeys.isEmpty()) {
+                return true;
+            }
+            try {
+                Map<String, Object> merged = readConfig();
+                for (String key : dirtyKeys) {
+                    if (!configMap.containsKey(key) || configMap.get(key) == null) {
+                        merged.remove(key);
+                    } else {
+                        merged.put(key, configMap.get(key));
+                    }
+                }
+                try (FileWriter fileWriter = new FileWriter(configFile)) {
+                    yaml.dump(merged, fileWriter);
+                }
+                configMap = merged;
+                dirtyKeys.clear();
+                return true;
+            } catch (Exception e) {
+                e.printStackTrace();
+                return false;
+            }
         }
     }
 

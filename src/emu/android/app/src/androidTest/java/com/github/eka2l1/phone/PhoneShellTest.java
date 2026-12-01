@@ -51,7 +51,21 @@ public class PhoneShellTest {
         assertFalse(PhoneModel.QD.isCompatibleWith(PhoneModel.N5320));
         assertFalse(PhoneModel.N8.isCompatibleWith(PhoneModel.N73));
     }
-    private JSONArray keys(String asset)throws Exception{
+         @Test public void modelSelectionKeepsCompatibleCurrentDevice(){
+         String[] names={"N73","Nokia 5320 XpressMusic","Nokia N8","N-Gage QD"};
+         String[] codes={"RM-132","RM-409","RM-596","RH-29"};
+         boolean[] touch={false,false,true,false};
+         assertEquals("ULTRA keeps the selected 5320 ROM",1,
+                 PhoneModel.ULTRA.findDevice(names,codes,touch,1));
+         assertEquals("N73 shell keeps the selected 5320 ROM",1,
+                 PhoneModel.N73.findDevice(names,codes,touch,1));
+         assertEquals("N8 switches across incompatible families",2,
+                 PhoneModel.N8.findDevice(names,codes,touch,1));
+         assertEquals("QD switches across incompatible families",3,
+                 PhoneModel.QD.findDevice(names,codes,touch,1));
+     }
+     private JSONArray keys(String asset)throws Exception{
+
         StringBuilder s=new StringBuilder();try(BufferedReader r=new BufferedReader(new InputStreamReader(context().getAssets().open("phone/"+asset+".json")))){String line;while((line=r.readLine())!=null)s.append(line);}return new JSONArray(s.toString());
     }
     @Test public void navigationAssembliesStayOutOfOrdinaryKeyMaps()throws Exception{

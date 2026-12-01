@@ -150,6 +150,23 @@ public class TextureResourcesTest {
         assertFalse(second.getRenderBitmap().isRecycled());
     }
 
+    @Test public void prelaunchOptionsForAnotherGameDoNotSwitchActiveSession() throws Exception {
+        TextureResources.Session active = TextureResources.currentSession();
+        String activePath = TextureResources.getDumpPath();
+        TextureOptions other = TextureOptions.load(work, "session-b").save(true, true);
+        assertSame(active, TextureResources.currentSession());
+        assertEquals(activePath, TextureResources.getDumpPath());
+        assertFalse(TextureResources.isDumpEnabled());
+        assertFalse(TextureResources.isReplaceEnabled());
+        TextureResources.configure(work, "session-b");
+        assertTrue(TextureResources.isDumpEnabled());
+        assertTrue(TextureResources.isReplaceEnabled());
+        assertEquals(other.getDumpPath(), TextureResources.getDumpPath());
+        TextureResources.configure(work, "session-a");
+        assertFalse(TextureResources.isDumpEnabled());
+        assertFalse(TextureResources.isReplaceEnabled());
+    }
+
     @Test public void oldSessionCannotCommitAfterRootSwitchOrDumpDisable() throws Exception {
         TextureResources.setOptions(true, false);
         TextureResources.Session old = TextureResources.currentSession();

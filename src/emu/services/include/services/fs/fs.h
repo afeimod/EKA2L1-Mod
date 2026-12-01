@@ -23,6 +23,7 @@
 #include <common/path_types.h>
 #include <kernel/server.h>
 #include <services/context.h>
+#include <services/fbs/texture_resources.h>
 #include <services/framework.h>
 #include <utils/des.h>
 
@@ -159,6 +160,7 @@ namespace eka2l1 {
 
         void file_seek(service::ipc_context *ctx);
         void file_read(service::ipc_context *ctx);
+        void export_read_texture_resource(service::ipc_context *ctx, file *source) noexcept;
         void file_write(service::ipc_context *ctx);
 
         void file_rename(service::ipc_context *ctx);
@@ -326,6 +328,7 @@ namespace eka2l1 {
         std::unordered_map<guest_path, file_attrib> attribs;
         service::property *system_drive_prop;
         guest_path default_sys_path;
+        texture_resource_file_exporter texture_resource_exporter_;
 
         void connect(service::ipc_context &ctx) override;
         void disconnect(service::ipc_context &ctx) override;

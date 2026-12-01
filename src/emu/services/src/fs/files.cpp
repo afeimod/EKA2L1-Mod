@@ -23,6 +23,11 @@
 #include <services/fs/std.h>
 
 #include <kernel/kernel.h>
+#include <kernel/process.h>
+#include <config/app_settings.h>
+#include <config/config.h>
+#include <drivers/graphics/texture_pack.h>
+#include <services/fbs/fbs.h>
 #include <system/epoc.h>
 #include <vfs/vfs.h>
 
@@ -561,6 +566,31 @@ namespace eka2l1 {
         ctx->complete(epoc::error_none);
     }
 
+    void fs_server_client::export_read_texture_resource(service::ipc_context *ctx, file *source) noexcept {
+        try {
+            auto *kern = ctx->sys->get_kernel_system();
+            auto *process = ctx->msg->own_thr->owning_process();
+            auto *owner = process ? process->get_final_setting_process() : nullptr;
+            const auto uid = owner ? owner->get_uid() : 0;
+            auto *settings = kern->get_app_settings();
+            const auto *setting = settings && uid ? settings->get_setting(uid) : nullptr;
+            // The default path performs no source probes, decoding or file I/O.
+            if (!setting || !setting->texture_dump) return;
+            drivers::texture_pack_options options;
+            options.dump = true;
+            options.root = setting->texture_pack_path.empty()
+                ? (kern->get_config()->storage / "textures").utf8() : setting->texture_pack_path;
+            ro_file_stream stream(source);
+            auto *fbss = kern->get_by_name<fbs_server>(epoc::get_fbs_server_name_by_epocver(kern->get_epoc_version()));
+            LOG_TRACE(SERVICE_EFSRV, "Texture resource caller UID={:08X}, settings UID={:08X}, process={}",
+                process->get_uid(), uid, process->unique_id());
+            server<fs_server>()->texture_resource_exporter_.export_file(fbss, stream,
+                source->file_name().utf16(), uid, process->unique_id(), options);
+        } catch (...) {
+            // Never change file positions, completion codes or guest read data.
+        }
+    }
+
     void fs_server_client::file_read(service::ipc_context *ctx) {
         std::optional<std::int32_t> handle_res = ctx->get_argument_value<std::int32_t>(3);
 
@@ -614,6 +644,8 @@ namespace eka2l1 {
 
         size_t read_finish_len = vfs_file->read_file(read_data.data(), 1, read_len);
         ctx->write_data_to_descriptor_argument(0, reinterpret_cast<uint8_t *>(read_data.data()), static_cast<std::uint32_t>(read_finish_len));
+
+        if (read_finish_len) export_read_texture_resource(ctx, vfs_file);
 
         //LOG_TRACE(SERVICE_EFSRV, "Readed {} from {} to address 0x{:x}", read_finish_len, read_pos, ctx->msg->args.args[0]);
         ctx->complete(epoc::error_none);
@@ -764,6 +796,7 @@ namespace eka2l1 {
             finish(error);
             return;
         }
+        export_read_texture_resource(ctx, source_file);
         finish(epoc::error_none);
     }
 
@@ -1016,6 +1049,7 @@ namespace eka2l1 {
 
         target_file->seek(position, eka2l1::file_seek_mode::beg);
         const std::size_t readed_size = target_file->read_file(buffer, buffer_length, 1);
+        if (readed_size) export_read_texture_resource(ctx, target_file.get());
         target_file->close();
 
         if (!ctx->set_descriptor_argument_length(slot_to_set_length, static_cast<std::uint32_t>(readed_size))) {

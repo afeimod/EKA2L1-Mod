@@ -76,6 +76,7 @@ import java.util.Iterator;
 import java.util.Set;
 
 import javax.microedition.shell.MicroActivity;
+import javax.microedition.lcdui.TextureOptions;
 import javax.microedition.util.ContextHolder;
 
 import kotlin.io.FilesKt;
@@ -106,6 +107,9 @@ public class ConfigActivity extends AppCompatActivity implements View.OnClickLis
 	private String workDir;
 	private boolean needShow;
 	private boolean ekaEmbeddedConfig;
+	private TextureOptions textureOptions;
+	private Switch textureDumpSwitch;
+	private Switch textureReplaceSwitch;
 	private Switch ekaFilterSwitch;
 	private Spinner ekaFilterSpinner;
 	private JlmodActivityConfigBinding binding;
@@ -307,6 +311,7 @@ public class ConfigActivity extends AppCompatActivity implements View.OnClickLis
 			addEkaPhoneSettings();
 			addEkaFilterSettings();
 		}
+		if (!isProfile) addTextureSettings(new File(path).getName());
 	}
 
 	/**
@@ -347,6 +352,51 @@ public class ConfigActivity extends AppCompatActivity implements View.OnClickLis
 		for (int i = 0; i < screen.getChildCount(); i++) {
 			View child = screen.getChildAt(i);
 			if (!keep.contains(child.getId())) child.setVisibility(View.GONE);
+		}
+	}
+
+	private void addTextureSettings(String appId) {
+		textureOptions = TextureOptions.load(new File(workDir), appId);
+		LinearLayout page = (LinearLayout) binding.getRoot().getChildAt(0);
+		LinearLayout card = new LinearLayout(this);
+		card.setOrientation(LinearLayout.VERTICAL);
+		int padding = dp(12);
+		card.setPadding(padding, padding, padding, padding);
+		LinearLayout.LayoutParams layout = new LinearLayout.LayoutParams(-1, -2);
+		layout.setMargins(dp(5), dp(5), dp(5), dp(5));
+		card.setLayoutParams(layout);
+		android.util.TypedValue background = new android.util.TypedValue();
+		if (getTheme().resolveAttribute(R.attr.jlmod_bg_config_card, background, true)) {
+			card.setBackgroundResource(background.resourceId);
+		}
+		TextView title = new TextView(this);
+		title.setText("纹理包（仅当前 Java 游戏）");
+		title.setTextSize(18);
+		card.addView(title);
+		textureDumpSwitch = new Switch(this);
+		textureDumpSwitch.setId(R.id.texture_dump_enabled);
+		textureDumpSwitch.setText("导出游戏内部贴图（PNG）");
+		textureDumpSwitch.setChecked(textureOptions.isDumpEnabled());
+		card.addView(textureDumpSwitch);
+		textureReplaceSwitch = new Switch(this);
+		textureReplaceSwitch.setId(R.id.texture_replace_enabled);
+		textureReplaceSwitch.setText("加载高清纹理包");
+		textureReplaceSwitch.setChecked(textureOptions.isReplaceEnabled());
+		card.addView(textureReplaceSwitch);
+		TextView paths = new TextView(this);
+		paths.setText("导出目录：\n" + textureOptions.getDumpPath()
+				+ "\n\n替换目录：\n" + textureOptions.getReplacementPath()
+				+ "\n\n替换图片须保留导出文件名。保存后完全退出并重启游戏。");
+		paths.setTextIsSelectable(true);
+		card.addView(paths);
+		page.addView(card, ekaEmbeddedConfig ? 1 : 0);
+	}
+
+	private void saveTextureOptions() throws IOException {
+		if (textureOptions != null && textureDumpSwitch != null && textureReplaceSwitch != null
+				&& (textureOptions.isDumpEnabled() != textureDumpSwitch.isChecked()
+				|| textureOptions.isReplaceEnabled() != textureReplaceSwitch.isChecked())) {
+			textureOptions = textureOptions.save(textureDumpSwitch.isChecked(), textureReplaceSwitch.isChecked());
 		}
 	}
 
@@ -422,17 +472,25 @@ public class ConfigActivity extends AppCompatActivity implements View.OnClickLis
 		modelTitle.setText("机型");
 		card.addView(modelTitle);
 		Spinner modelSpinner = new Spinner(this);
-		String[] modelNames = {"N73", "N86", "N8", "QD"};
-		String[] modelLabels = {"Nokia N73", "Nokia N86", "Nokia N8", "N-Gage QD"};
+		String[] modelNames = {"ULTRA", "N5320", "N73", "N86", "N8", "QD"};
+		String[] modelLabels = {"N-Gage Ultra", "Nokia 5320 XpressMusic", "Nokia N73", "Nokia N86", "Nokia N8", "N-Gage QD"};
 		ArrayAdapter<String> modelAdapter = new ArrayAdapter<>(this,
 				android.R.layout.simple_spinner_item, modelLabels);
 		modelAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
 		modelSpinner.setAdapter(modelAdapter);
-		modelSpinner.setSelection(Math.max(0, java.util.Arrays.asList(modelNames)
-				.indexOf(getEkaPhoneValue("getPhoneModelName", "N73"))));
+		int modelIndex = java.util.Arrays.asList(modelNames).indexOf(getEkaPhoneValue("getPhoneModelName", "N73"));
+		final int initialModelIndex = modelIndex >= 0 ? modelIndex : java.util.Arrays.asList(modelNames).indexOf("N73");
+		modelSpinner.setSelection(initialModelIndex);
 		modelSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+			private int lastPosition = initialModelIndex;
 			@Override public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
-				callEkaPhoneSetter("setPhoneModelFromSettings", modelNames[position]);
+				// Binding and stale selection callbacks must never change the ROM/model.
+				if (position < 0 || position >= modelNames.length
+						|| position != parent.getSelectedItemPosition() || position == lastPosition) return;
+				lastPosition = position;
+				if (!modelNames[position].equals(getEkaPhoneValue("getPhoneModelName", modelNames[position]))) {
+					callEkaPhoneSetter("setPhoneModelFromSettings", modelNames[position]);
+				}
 			}
 			@Override public void onNothingSelected(AdapterView<?> parent) {}
 		});
@@ -448,11 +506,18 @@ public class ConfigActivity extends AppCompatActivity implements View.OnClickLis
 				android.R.layout.simple_spinner_item, modeLabels);
 		modeAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
 		orientationSpinner.setAdapter(modeAdapter);
-		orientationSpinner.setSelection(Math.max(0, java.util.Arrays.asList(modes)
-				.indexOf(getEkaPhoneValue("getPhoneOrientation", "auto"))));
+		final int initialOrientationIndex = Math.max(0, java.util.Arrays.asList(modes)
+				.indexOf(getEkaPhoneValue("getPhoneOrientation", "auto")));
+		orientationSpinner.setSelection(initialOrientationIndex);
 		orientationSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+			private int lastPosition = initialOrientationIndex;
 			@Override public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
-				callEkaPhoneSetter("setPhoneOrientationFromSettings", modes[position]);
+				if (position < 0 || position >= modes.length
+						|| position != parent.getSelectedItemPosition() || position == lastPosition) return;
+				lastPosition = position;
+				if (!modes[position].equals(getEkaPhoneValue("getPhoneOrientation", modes[position]))) {
+					callEkaPhoneSetter("setPhoneOrientationFromSettings", modes[position]);
+				}
 			}
 			@Override public void onNothingSelected(AdapterView<?> parent) {}
 		});
@@ -959,9 +1024,11 @@ public class ConfigActivity extends AppCompatActivity implements View.OnClickLis
 			params.soundBank = binding.spSoundBank.getSelectedItemPosition() > 0 ? (String) binding.spSoundBank.getSelectedItem() : null;
 			params.systemProperties = getSystemProperties(binding.tfSystemProperties.getText().toString());
 
+			saveTextureOptions();
 			ProfilesManager.saveConfig(params);
 		} catch (Throwable t) {
 			t.printStackTrace();
+			Toast.makeText(this, "Java 设置保存失败: " + t.getMessage(), Toast.LENGTH_LONG).show();
 		}
 	}
 

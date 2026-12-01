@@ -27,6 +27,7 @@
 #include <services/allocator.h>
 #include <services/fbs/adapter/font_adapter.h>
 #include <services/fbs/bitmap.h>
+#include <services/fbs/texture_resources.h>
 #include <services/fbs/compress_queue.h>
 #include <services/fbs/font.h>
 #include <services/fbs/font_atlas.h>
@@ -363,6 +364,7 @@ namespace eka2l1 {
         std::uint32_t color = 0;
         std::uint32_t uid = 0;
         std::uint32_t compression = 0;
+        std::u16string source_path;
 
         bool matches(const texture_resource_bitmap_fingerprint &other) const {
             return pixels_hash == other.pixels_hash && width == other.width && height == other.height
@@ -399,9 +401,7 @@ namespace eka2l1 {
 
         // Deep export walks the original MBM/AIF resource table once per app and root.
         // It intentionally does not infer assets from mutable GDI snapshots.
-        drivers::texture_pack_manager texture_packs_;
-        std::mutex texture_resource_scan_mutex_;
-        std::unordered_set<std::string> texture_resource_scans_;
+        texture_resource_file_exporter texture_resource_exporter_;
         std::mutex texture_resource_origins_mutex_;
         std::unordered_map<epoc::bitwise_bitmap *, texture_resource_bitmap_fingerprint> texture_resource_origins_;
 
@@ -461,7 +461,7 @@ namespace eka2l1 {
             return palette_256_;
         }
 
-        void track_texture_resource_bitmap(epoc::bitwise_bitmap *bitmap);
+        void track_texture_resource_bitmap(epoc::bitwise_bitmap *bitmap, std::u16string_view source_path);
         void forget_texture_resource_bitmap(epoc::bitwise_bitmap *bitmap);
         bool is_unchanged_texture_resource_bitmap(epoc::bitwise_bitmap *bitmap);
 

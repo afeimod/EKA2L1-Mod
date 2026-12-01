@@ -13,6 +13,7 @@ add_executable(ekatests
 
 target_link_libraries(ekatests PRIVATE
     Catch2
+    stb
     control_native
     glm
     common

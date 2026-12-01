@@ -1,0 +1,4 @@
+<resources>
+    <item name="texture_dump_enabled" type="id" />
+    <item name="texture_replace_enabled" type="id" />
+</resources>

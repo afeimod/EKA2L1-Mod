@@ -85,7 +85,21 @@ public enum PhoneModel {
     }
 
     public int findDevice(String[] names, String[] codes, boolean[] touch) {
-        PhoneModel wanted=family();
+        return findDevice(names, codes, touch, -1);
+    }
+
+    /**
+     * Finds a ROM for this visual model while preserving an already selected
+     * compatible device. A model change within the S60v3 family must not jump
+     * from the user's current ROM to the first N73 entry in the device list.
+     */
+    public int findDevice(String[] names, String[] codes, boolean[] touch, int currentDevice) {
+        PhoneModel wanted = family();
+        if (currentDevice >= 0 && currentDevice < names.length
+                && currentDevice < codes.length && currentDevice < touch.length
+                && isCompatibleWith(forDevice(names[currentDevice], codes[currentDevice], touch[currentDevice]))) {
+            return currentDevice;
+        }
         if (wanted == N73) for (int i = 0; i < names.length; i++)
             if (codes[i].equalsIgnoreCase("RM-132") || codes[i].equalsIgnoreCase("RM-133")
                     || names[i].toLowerCase(Locale.ROOT).contains("n73")) return i;

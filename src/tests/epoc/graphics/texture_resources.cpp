@@ -6,7 +6,14 @@
 #include <loader/mbm.h>
 #include <services/fbs/texture_resources.h>
 
+#define STB_IMAGE_WRITE_STATIC
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#include <stb_image_write.h>
+
 #include <algorithm>
+#include <fstream>
+#include <iterator>
+#include <stdexcept>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -253,6 +260,220 @@ TEST_CASE("FBS scan skips an invalid unrequested offset without breaking the req
     CHECK(requested.is_header_loaded(0));
     CHECK_FALSE(requested.is_header_loaded(1));
     CHECK_FALSE(requested.is_header_loaded(2));
+    CHECK(filenames(host_path(options.root) / "0000CAFE" / "dump").size() == 2);
+    common::delete_folder(host_path(options.root));
+}
+
+namespace {
+    struct observed_resource_stream : eka2l1::common::ro_buf_stream {
+        std::size_t probes = 0, reads = 0;
+        bool fail_read = false, short_read = false;
+        observed_resource_stream(std::vector<std::uint8_t> &bytes)
+            : ro_buf_stream(bytes.data(), bytes.size()) {}
+        std::uint64_t size() override { ++probes; return ro_buf_stream::size(); }
+        std::uint64_t tell() override { ++probes; return ro_buf_stream::tell(); }
+        void seek(std::int64_t amount, common::seek_where where) override {
+            ++probes;
+            ro_buf_stream::seek(amount, where);
+        }
+        std::uint64_t read(void *dest, std::uint64_t bytes) override {
+            ++probes;
+            ++reads;
+            if (fail_read) throw std::runtime_error("injected optional resource I/O failure");
+            return ro_buf_stream::read(dest, short_read ? bytes / 2 : bytes);
+        }
+    };
+
+    std::vector<std::uint8_t> encoded_resource_fixture(int format, std::uint8_t color = 127) {
+        std::vector<std::uint8_t> data;
+        const std::uint8_t rgba[]{color, 25, 200, 255};
+        const auto append = [](void *context, void *bytes, int count) {
+            auto &out = *static_cast<std::vector<std::uint8_t> *>(context);
+            const auto *start = static_cast<const std::uint8_t *>(bytes);
+            out.insert(out.end(), start, start + count);
+        };
+        if (format == 0) REQUIRE(stbi_write_png_to_func(append, &data, 1, 1, 4, rgba, 4));
+        else REQUIRE(stbi_write_jpg_to_func(append, &data, 1, 1, 4, rgba, 90));
+        return data;
+    }
+}
+
+TEST_CASE("Native resource source filtering excludes only identified framework stores", "[graphics][texture_resources]") {
+    for (auto path : {u"Z:\\Resource\\Apps\\Avkon.mbm", u"c:/system/data/EIKON.mbm",
+            u"e:\\resource\\skins\\101f84b9\\skin.mbm", u"z:\\system\\fonts\\font.mbm",
+            u"z:\\resource\\apps\\qgn_menu.mbm"}) {
+        CHECK(is_shared_texture_resource_path(path));
+    }
+    for (auto path : {u"z:\\system\\apps\\MyGame\\game.mbm", u"z:\\resource\\apps\\MyGame.mbm",
+            u"c:\\private\\20001234\\common.mbm", u"e:\\shared\\MyGame\\data.dat",
+            u"c:\\private\\20001234\\resource\\skins\\game.png", u"z:\\games\\avkon.png"}) {
+        CHECK_FALSE(is_shared_texture_resource_path(path));
+    }
+}
+
+TEST_CASE("Native actual-read export finds encoded images inside unencrypted data", "[graphics][texture_resources]") {
+    std::vector<std::uint8_t> bytes(17, 0xAA);
+    for (int format = 0; format < 2; ++format) {
+        const auto encoded = encoded_resource_fixture(format, static_cast<std::uint8_t>(100 + format * 50));
+        bytes.insert(bytes.end(), encoded.begin(), encoded.end());
+    }
+    auto options = dump_options("native_read_encoded_fixture");
+    texture_resource_file_exporter exporter;
+    observed_resource_stream stream(bytes);
+    stream.seek(9, common::beg);
+    exporter.export_file(nullptr, stream, u"z:\\system\\apps\\MyGame\\data.dat", 0xCAFE, 7, options);
+    CHECK(stream.tell() == 9);
+    CHECK(stream.reads == 1);
+    CHECK(filenames(host_path(options.root) / "0000CAFE" / "dump").size() == 2);
+    // The PNG uses the exact original RGBA pixels, independent of container path.
+    const std::uint8_t expected[]{100, 25, 200, 255};
+    drivers::texture_pack_manager replacements;
+    const auto source_dir = host_path(options.root) / "0000CAFE" / "dump";
+    const auto replacement_dir = host_path(options.root) / "0000CAFE" / "replacements";
+    common::create_directories(replacement_dir);
+    for (const auto &name : filenames(source_dir)) REQUIRE(common::copy_file(source_dir / name, replacement_dir / name, true));
+    options.dump = false;
+    options.replace = true;
+    const auto image = replacements.process(0xCAFE, options, "file", 0, 1, 1, expected);
+    REQUIRE(image);
+    CHECK(image->rgba == std::vector<std::uint8_t>(expected, expected + 4));
+    common::delete_folder(host_path(options.root));
+}
+
+TEST_CASE("Native actual-read export scans a complete MBM including a corrupt first index", "[graphics][texture_resources]") {
+    auto bytes = resource_fixture();
+    SECTION("ordinary direct MBM") {}
+    SECTION("AIF embedded MBM") { bytes.insert(bytes.begin(), 44, 0xDA); }
+    SECTION("invalid unrequested first bitmap") { set_word(bytes, 20, 12); }
+    auto options = dump_options("native_read_mbm_fixture");
+    texture_resource_file_exporter exporter;
+    observed_resource_stream stream(bytes);
+    stream.seek(5, common::beg);
+    exporter.export_file(nullptr, stream, u"e:\\shared\\MyGame\\data", 0xCAFE, 7, options);
+    CHECK(stream.tell() == 5);
+    const auto images = filenames(host_path(options.root) / "0000CAFE" / "dump");
+    CHECK(images.size() == (bytes.size() == resource_fixture().size() && bytes[20] == 12 ? 2 : 3));
+    common::delete_folder(host_path(options.root));
+}
+
+TEST_CASE("Native actual-read export uses the repository face MBM sample", "[graphics][texture_resources]") {
+    std::ifstream input("loaderassets/face.mbm", std::ios::binary);
+    REQUIRE(input);
+    std::vector<std::uint8_t> bytes((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+    REQUIRE_FALSE(bytes.empty());
+    auto options = dump_options("native_read_face_fixture");
+    texture_resource_file_exporter exporter;
+    observed_resource_stream stream(bytes);
+    stream.seek(3, common::beg);
+    exporter.export_file(nullptr, stream, u"z:\\resource\\apps\\MyGame.mbm", 0xCAFE, 7, options);
+    CHECK(stream.tell() == 3);
+    const auto images = filenames(host_path(options.root) / "0000CAFE" / "dump");
+    REQUIRE(images.size() == 1);
+    CHECK(images.front().find("fbs_") == 0);
+    common::delete_folder(host_path(options.root));
+}
+
+TEST_CASE("Native actual-read export isolates settings scopes and skips repeated shared loads", "[graphics][texture_resources]") {
+    auto bytes = resource_fixture();
+    auto options = dump_options("native_read_scopes_fixture");
+    texture_resource_file_exporter exporter;
+    observed_resource_stream stream(bytes);
+    exporter.export_file(nullptr, stream, u"e:\\game\\data.mbm", 0xCAFE, 7, options);
+    REQUIRE(stream.reads == 1);
+    exporter.export_file(nullptr, stream, u"E:/GAME/data.mbm", 0xCAFE, 7, options);
+    CHECK(stream.reads == 1);
+    exporter.export_file(nullptr, stream, u"e:\\game\\data.mbm", 0xBEEF, 7, options);
+    CHECK(stream.reads == 2);
+    CHECK(filenames(host_path(options.root) / "0000BEEF" / "dump").size() == 3);
+    exporter.export_file(nullptr, stream, u"e:\\game\\data.mbm", 0xCAFE, 8, options);
+    CHECK(stream.reads == 3);
+    const auto original_root = options.root;
+    options.root += "_changed";
+    common::delete_folder(host_path(options.root));
+    exporter.export_file(nullptr, stream, u"e:\\game\\data.mbm", 0xCAFE, 8, options);
+    CHECK(stream.reads == 4);
+    CHECK(filenames(host_path(options.root) / "0000CAFE" / "dump").size() == 3);
+    common::delete_folder(host_path(options.root));
+    common::delete_folder(host_path(original_root));
+}
+
+TEST_CASE("Native resource export is inert when disabled and never propagates read errors", "[graphics][texture_resources]") {
+    auto bytes = resource_fixture();
+    texture_resource_file_exporter exporter;
+    observed_resource_stream stream(bytes);
+    drivers::texture_pack_options options;
+    exporter.export_file(nullptr, stream, u"e:\\game\\data", 0xCAFE, 7, options);
+    CHECK(stream.probes == 0);
+    options.dump = true;
+    exporter.export_file(nullptr, stream, u"e:\\game\\data", 0, 7, options);
+    CHECK(stream.probes == 0);
+    exporter.export_file(nullptr, stream, u"z:\\resource\\apps\\avkon.mbm", 0xCAFE, 7, options);
+    CHECK(stream.probes == 0);
+    stream.seek(11, common::beg);
+    SECTION("thrown I/O error") { stream.fail_read = true; }
+    SECTION("short read") { stream.short_read = true; }
+    options.root = "native_read_error_fixture";
+    common::delete_folder(host_path(options.root));
+    REQUIRE_NOTHROW(exporter.export_file(nullptr, stream, u"e:\\game\\data", 0xCAFE, 7, options));
+    CHECK(stream.tell() == 11);
+    CHECK(filenames(host_path(options.root) / "0000CAFE" / "dump").empty());
+    common::delete_folder(host_path(options.root));
+}
+
+TEST_CASE("Native actual-read candidate budget stops excessive encoded images", "[graphics][texture_resources]") {
+    std::vector<std::uint8_t> bytes;
+    for (unsigned i = 0; i < 130; ++i) {
+        auto png = encoded_resource_fixture(0, static_cast<std::uint8_t>(i));
+        bytes.insert(bytes.end(), png.begin(), png.end());
+    }
+    auto options = dump_options("native_read_candidates_fixture");
+    texture_resource_file_exporter exporter;
+    observed_resource_stream stream(bytes);
+    exporter.export_file(nullptr, stream, u"c:\\private\\20001234\\pack", 0xCAFE, 7, options);
+    CHECK(filenames(host_path(options.root) / "0000CAFE" / "dump").size() == 128);
+    common::delete_folder(host_path(options.root));
+}
+
+TEST_CASE("Native actual-read full MBM scan is independent of encoded-image candidate count", "[graphics][texture_resources]") {
+    std::vector<std::uint8_t> bytes;
+    for (auto word : {0x10000037u, 0x10000042u, 0u, 0u, 0u}) append_word(bytes, word);
+    std::vector<std::uint32_t> offsets;
+    for (unsigned i = 0; i < 140; ++i) {
+        offsets.push_back(static_cast<std::uint32_t>(bytes.size()));
+        for (auto word : {44u, 40u, 1u, 1u, 0u, 0u, 24u, 1u, 0u, 0u}) append_word(bytes, word);
+        bytes.insert(bytes.end(), {0, 0, static_cast<std::uint8_t>(i), 0});
+    }
+    set_word(bytes, 16, static_cast<std::uint32_t>(bytes.size()));
+    append_word(bytes, static_cast<std::uint32_t>(offsets.size()));
+    for (auto offset : offsets) append_word(bytes, offset);
+    auto options = dump_options("native_read_full_table_fixture");
+    texture_resource_file_exporter exporter;
+    observed_resource_stream stream(bytes);
+    exporter.export_file(nullptr, stream, u"e:\\game\\sprites.mbm", 0xCAFE, 7, options);
+    CHECK(filenames(host_path(options.root) / "0000CAFE" / "dump").size() == 140);
+    common::delete_folder(host_path(options.root));
+}
+
+TEST_CASE("Native actual-read export rejects oversized files before reading", "[graphics][texture_resources]") {
+    auto bytes = resource_fixture();
+    struct oversized_stream : observed_resource_stream {
+        using observed_resource_stream::observed_resource_stream;
+        std::uint64_t size() override { return 32ull * 1024 * 1024 + 1; }
+    } stream(bytes);
+    texture_resource_file_exporter exporter;
+    drivers::texture_pack_options options;
+    options.dump = true;
+    exporter.export_file(nullptr, stream, u"e:\\game\\huge.dat", 0xCAFE, 7, options);
+    CHECK(stream.reads == 0);
+}
+
+TEST_CASE("Native MBM export skips colour256 when the actual FBS palette is unavailable", "[graphics][texture_resources]") {
+    auto bytes = resource_fixture();
+    set_word(bytes, 20 + 24, 8);
+    auto options = dump_options("native_read_palette_fixture");
+    texture_resource_file_exporter exporter;
+    observed_resource_stream stream(bytes);
+    exporter.export_file(nullptr, stream, u"e:\\game\\palette.mbm", 0xCAFE, 7, options);
     CHECK(filenames(host_path(options.root) / "0000CAFE" / "dump").size() == 2);
     common::delete_folder(host_path(options.root));
 }
