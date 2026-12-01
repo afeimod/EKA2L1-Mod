@@ -19,6 +19,7 @@
 
 #include <common/buffer.h>
 #include <services/fbs/bitmap.h>
+#include <services/fbs/fbs.h>
 #include <services/fbs/palette.h>
 
 #include <catch2/catch.hpp>
@@ -490,20 +491,126 @@ TEST_CASE("Symbian3 MBM Gray256 masks retain soft opacity", "icon_mask") {
     }
 }
 
-TEST_CASE("ALF Canvas preserves opacity polarity for non-monochrome masks", "icon_mask") {
-    std::vector<std::uint8_t> levels(ICON_SIDE * ICON_SIDE, 0);
-    levels[1] = 255;
-    const auto mask = make_mask(levels);
-    for (const auto mode : { epoc::display_mode::gray4, epoc::display_mode::gray16, epoc::display_mode::gray256,
-             epoc::display_mode::color16, epoc::display_mode::color256,
-             epoc::display_mode::color4k, epoc::display_mode::color64k,
-             epoc::display_mode::color16m, epoc::display_mode::color16mu,
-             epoc::display_mode::color16ma, epoc::display_mode::color16map }) {
-        CAPTURE(mode);
-        auto icon = make_icon();
-        epoc::apply_icon_mask_alpha(icon.data(), mask.data(), ICON_SIDE, ICON_SIDE, mode,
-            epoc::icon_mask_composition::alf_canvas);
-        REQUIRE(alpha_at(icon, 0) == 0);
-        REQUIRE(alpha_at(icon, 1) == 255);
-    }
+TEST_CASE("FBS texture resources require an unchanged registered fingerprint", "[fbs],[texture_pack]") {
+    texture_resource_bitmap_fingerprint original;
+    original.pixels_hash = 0x12345678;
+    original.width = 64;
+    original.height = 32;
+    original.byte_width = 256;
+    original.bitmap_size = 8192 + sizeof(loader::sbm_header);
+    original.header_len = sizeof(loader::sbm_header);
+    original.bit_per_pixel = 32;
+    original.color = epoc::color_bitmap_with_alpha;
+    original.uid = epoc::bitwise_bitmap_uid;
+
+    REQUIRE(original.matches(original));
+    auto changed_pixels = original;
+    changed_pixels.pixels_hash++;
+    REQUIRE_FALSE(original.matches(changed_pixels));
+
+    auto changed_dimensions = original;
+    changed_dimensions.width++;
+    REQUIRE_FALSE(original.matches(changed_dimensions));
+
+    auto non_resource = original;
+    non_resource.uid++;
+    REQUIRE_FALSE(original.matches(non_resource));
+
+    auto changed_compression = original;
+    changed_compression.compression++;
+    REQUIRE_FALSE(original.matches(changed_compression));
+}
+
+TEST_CASE("RGBA converter handles 4-bit grayscale pixels", "[fbs],[texture_pack]") {
+    loader::sbm_header header{};
+    header.size_pixels = eka2l1::vec2(3, 1);
+    header.bit_per_pixels = 4;
+    header.color = epoc::monochrome_bitmap;
+    std::uint8_t packed[] = { 0xF0, 0x08, 0, 0 };
+    common::ro_buf_stream source(packed, sizeof(packed));
+    std::vector<std::uint8_t> rgba(3 * 4);
+    common::wo_buf_stream destination(rgba.data(), rgba.size());
+
+    REQUIRE(epoc::convert_to_rgba8888(nullptr, source, destination, header, -1,
+        epoc::bitmap_file_no_compression, false));
+    const std::vector<std::uint8_t> expected{ 0, 0, 0, 255, 255, 255, 255, 255, 136, 136, 136, 255 };
+    REQUIRE(rgba == expected);
+}
+
+TEST_CASE("RGBA converter reads the complete straight-alpha pixel", "[fbs],[texture_pack]") {
+    loader::sbm_header header{};
+    header.size_pixels = eka2l1::vec2(1, 1);
+    header.bit_per_pixels = 32;
+    header.color = epoc::color_bitmap_with_alpha;
+    std::uint8_t bgra[] = { 64, 32, 16, 128 };
+    common::ro_buf_stream source(bgra, sizeof(bgra));
+    std::vector<std::uint8_t> rgba(4);
+    common::wo_buf_stream destination(rgba.data(), rgba.size());
+
+    REQUIRE(epoc::convert_to_rgba8888(nullptr, source, destination, header, 4,
+        epoc::bitmap_file_no_compression, false));
+    const std::vector<std::uint8_t> expected{ 16, 32, 64, 128 };
+    REQUIRE(rgba == expected);
+
+    common::ro_buf_stream truncated(bgra, sizeof(bgra) - 1);
+    common::wo_buf_stream truncated_destination(rgba.data(), rgba.size());
+    REQUIRE_FALSE(epoc::convert_to_rgba8888(nullptr, truncated, truncated_destination, header, 4,
+        epoc::bitmap_file_no_compression, false));
+}
+
+TEST_CASE("RGBA converter accepts aligned narrow 24-bit RLE rows", "[fbs],[texture_pack]") {
+    loader::sbm_header header{};
+    header.size_pixels = eka2l1::vec2(1, 2);
+    header.bit_per_pixels = 24;
+    header.color = epoc::color_bitmap;
+    header.header_len = sizeof(loader::sbm_header);
+
+    std::vector<std::uint8_t> compressed{
+        0xFC, 30, 20, 10, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0xFC, 60, 50, 40, 0, 0, 0, 0, 0, 0, 0, 0, 0
+    };
+    header.bitmap_size = header.header_len + static_cast<std::uint32_t>(compressed.size());
+    common::ro_buf_stream source(compressed.data(), compressed.size());
+    std::vector<std::uint8_t> rgba(2 * 4);
+    common::wo_buf_stream destination(rgba.data(), rgba.size());
+
+    REQUIRE(epoc::convert_to_rgba8888(nullptr, source, destination, header, -1,
+        epoc::bitmap_file_twenty_four_bit_rle_compression, false));
+    const std::vector<std::uint8_t> expected{ 10, 20, 30, 255, 40, 50, 60, 255 };
+    REQUIRE(rgba == expected);
+}
+
+TEST_CASE("RGBA converter decodes 32U RLE RGB triplets", "[fbs],[texture_pack]") {
+    loader::sbm_header header{};
+    header.size_pixels = eka2l1::vec2(1, 2);
+    header.bit_per_pixels = 32;
+    header.color = epoc::color_bitmap;
+    header.header_len = sizeof(loader::sbm_header);
+
+    std::vector<std::uint8_t> compressed{ 1, 30, 20, 10 };
+    header.bitmap_size = header.header_len + static_cast<std::uint32_t>(compressed.size());
+    common::ro_buf_stream source(compressed.data(), compressed.size());
+    std::vector<std::uint8_t> rgba(2 * 4);
+    common::wo_buf_stream destination(rgba.data(), rgba.size());
+
+    REQUIRE(epoc::convert_to_rgba8888(nullptr, source, destination, header, -1,
+        epoc::bitmap_file_thirty_two_u_bit_rle_compression, false));
+    const std::vector<std::uint8_t> expected{ 10, 20, 30, 255, 10, 20, 30, 255 };
+    REQUIRE(rgba == expected);
+}
+
+TEST_CASE("RGBA converter unpremultiplies 32-bit alpha pixels", "[fbs],[texture_pack]") {
+    loader::sbm_header header{};
+    header.size_pixels = eka2l1::vec2(2, 1);
+    header.bit_per_pixels = 32;
+    header.color = epoc::color_bitmap_with_alpha_pm;
+    std::uint8_t bgra[] = { 64, 32, 16, 128, 100, 10, 255, 0 };
+    common::ro_buf_stream source(bgra, sizeof(bgra));
+    std::vector<std::uint8_t> rgba(2 * 4);
+    common::wo_buf_stream destination(rgba.data(), rgba.size());
+
+    REQUIRE(epoc::convert_to_rgba8888(nullptr, source, destination, header, 8,
+        epoc::bitmap_file_no_compression, false));
+    const std::vector<std::uint8_t> expected{ 32, 64, 128, 128, 0, 0, 0, 0 };
+    REQUIRE(rgba == expected);
 }

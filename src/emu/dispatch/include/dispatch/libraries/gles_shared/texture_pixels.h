@@ -107,6 +107,20 @@ namespace eka2l1::dispatch {
         return true;
     }
 
+    // ETC1 subimages are addressed in 4x4 blocks; partial blocks are legal only at
+    // the right/bottom image edge. The compressed payload contains complete blocks.
+    inline bool etc1_compressed_subimage_layout(int image_width, int image_height,
+        int x, int y, int width, int height, std::size_t available_bytes) {
+        if (image_width <= 0 || image_height <= 0 || x < 0 || y < 0 || width <= 0 || height <= 0
+            || x > image_width || y > image_height || width > image_width - x || height > image_height - y
+            || (x & 3) || (y & 3) || ((width & 3) && x + width != image_width)
+            || ((height & 3) && y + height != image_height)) return false;
+        const std::size_t blocks_x = static_cast<std::size_t>(width / 4 + (width % 4 != 0));
+        const std::size_t blocks_y = static_cast<std::size_t>(height / 4 + (height % 4 != 0));
+        return blocks_x <= static_cast<std::size_t>(-1) / blocks_y / 8
+            && blocks_x * blocks_y * 8 == available_bytes;
+    }
+
     inline bool patch_texture_rgba(std::vector<std::uint8_t> &dest, int width, int height,
         int x, int y, int patch_width, int patch_height, const std::vector<std::uint8_t> &patch) {
         if (width <= 0 || height <= 0 || x < 0 || y < 0 || patch_width < 0 || patch_height < 0

@@ -2124,6 +2124,10 @@ APPLY_PENDING_ROUTES:
             controller.push_error(ctx, result);
             return;
         }
+
+        if (attach_obj && attach_obj->object_type() == GLES_OBJECT_TEXTURE) {
+            reinterpret_cast<gles_driver_texture *>(attach_obj)->mark_render_target();
+        }
     }
 
     BRIDGE_FUNC_LIBRARY(void, gl_framebuffer_texture2d_emu, std::uint32_t target, std::uint32_t attachment_type,

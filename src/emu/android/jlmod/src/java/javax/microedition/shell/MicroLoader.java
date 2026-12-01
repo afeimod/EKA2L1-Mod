@@ -94,6 +94,7 @@ public class MicroLoader {
 			throw new NullPointerException("Can't access to parent of " + appPath);
 		workDir = converted.getParent();
 		appDirName = appDir.getName();
+		javax.microedition.lcdui.TextureResources.configure(workDir == null ? null : new File(workDir), appDirName);
 	}
 
 	public boolean init() {

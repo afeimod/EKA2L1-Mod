@@ -38,6 +38,19 @@ public class PhoneShellTest {
         assertEquals(PhoneModel.N86_MEDIA,PhoneModel.N73.oriented(true));
         assertEquals(PhoneModel.N8_LANDSCAPE,PhoneModel.N8.oriented(true));
     });}
+    @Test public void s60v3HandsetsShareN86LandscapeAndKeepPortraitChoice(){
+        assertEquals(PhoneModel.N86_MEDIA,PhoneModel.ULTRA.oriented(true));
+        assertEquals(PhoneModel.ULTRA,PhoneModel.ULTRA_LANDSCAPE.oriented(false));
+        assertEquals(PhoneModel.N86_MEDIA,PhoneModel.N5320.oriented(true));
+        assertEquals(PhoneModel.N5320,PhoneModel.N5320_LANDSCAPE.oriented(false));
+        assertEquals(PhoneModel.N86_MEDIA,PhoneModel.N73.oriented(true));
+        assertTrue(PhoneModel.ULTRA.isCompatibleWith(PhoneModel.N5320));
+        assertTrue(PhoneModel.N5320.isCompatibleWith(PhoneModel.N73));
+        assertTrue(PhoneModel.N73.isCompatibleWith(PhoneModel.N5320));
+        assertTrue(PhoneModel.N86.isCompatibleWith(PhoneModel.N5320));
+        assertFalse(PhoneModel.QD.isCompatibleWith(PhoneModel.N5320));
+        assertFalse(PhoneModel.N8.isCompatibleWith(PhoneModel.N73));
+    }
     private JSONArray keys(String asset)throws Exception{
         StringBuilder s=new StringBuilder();try(BufferedReader r=new BufferedReader(new InputStreamReader(context().getAssets().open("phone/"+asset+".json")))){String line;while((line=r.readLine())!=null)s.append(line);}return new JSONArray(s.toString());
     }

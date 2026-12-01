@@ -30,6 +30,65 @@
 namespace eka2l1::loader {
     static constexpr std::uint32_t ROM_BITMAP_COMPRESSION_BASE = 50;
 
+    namespace {
+        constexpr std::uint64_t SBM_HEADER_WIRE_SIZE = 10 * sizeof(std::uint32_t);
+
+        bool bitmap_payload_size(const sbm_header &header, std::size_t &payload_size) {
+            if (header.bitmap_size < header.header_len || header.header_len < SBM_HEADER_WIRE_SIZE) {
+                return false;
+            }
+
+            payload_size = static_cast<std::size_t>(header.bitmap_size - header.header_len);
+            return true;
+        }
+
+        bool bitmap_data_bounds(const mbm_file &file, const std::size_t index,
+            std::uint64_t &data_offset, std::size_t &payload_size) {
+            if (!file.stream || index >= file.trailer.sbm_offsets.size()
+                || index >= file.sbm_headers.size()
+                || !bitmap_payload_size(file.sbm_headers[index], payload_size)) {
+                return false;
+            }
+
+            const std::uint64_t file_size = file.stream->size();
+            const std::uint64_t bitmap_offset = file.trailer.sbm_offsets[index];
+
+            if (bitmap_offset >= file_size) {
+                return false;
+            }
+
+            if (file.is_rom_version) {
+                const std::uint64_t bitmap_end = (index + 1 < file.trailer.sbm_offsets.size())
+                    ? file.trailer.sbm_offsets[index + 1] : file_size;
+
+                if (bitmap_end < bitmap_offset || bitmap_end > file_size
+                    || payload_size > bitmap_end) {
+                    return false;
+                }
+
+                data_offset = (bitmap_end - payload_size) & ~std::uint64_t(3);
+            } else {
+                const std::uint64_t bitmap_end = file.header.trailer_off;
+
+                if (bitmap_end < bitmap_offset || bitmap_end > file_size
+                    || file.sbm_headers[index].header_len > bitmap_end - bitmap_offset) {
+                    return false;
+                }
+
+                data_offset = bitmap_offset + file.sbm_headers[index].header_len;
+                if (payload_size > bitmap_end - data_offset) {
+                    return false;
+                }
+            }
+
+            if (data_offset > file_size || payload_size > file_size - data_offset) {
+                return false;
+            }
+
+            return true;
+        }
+    }
+
     bool sbm_header::internalize(common::ro_stream &stream) {
         std::uint64_t total_read = 0;
         total_read += stream.read(&bitmap_size, sizeof(std::uint32_t));
@@ -43,7 +102,7 @@ namespace eka2l1::loader {
         total_read += stream.read(&palette_size, sizeof(std::uint32_t));
         total_read += stream.read(&compression, sizeof(std::uint32_t));
 
-        return (total_read == sizeof(sbm_header));
+        return (total_read == SBM_HEADER_WIRE_SIZE);
     }
 
     bool mbm_file::valid() {
@@ -52,7 +111,7 @@ namespace eka2l1::loader {
     }
 
     bool mbm_file::is_header_loaded(const std::size_t index) const {
-        return (trailer.count > 0) && (index < trailer.count) && (trailer.sbm_offsets[index]);
+        return (index < sbm_headers_loaded.size()) && sbm_headers_loaded[index];
     }
 
     bool mbm_file::do_read_headers() {
@@ -73,6 +132,12 @@ namespace eka2l1::loader {
 
         stream->seek(header.trailer_off, common::seek_where::beg);
 
+        const std::uint64_t file_size = stream->size();
+        if ((!is_rom_version && header.trailer_off < sizeof(mbm_header))
+            || header.trailer_off > file_size || file_size - header.trailer_off < sizeof(trailer.count)) {
+            return false;
+        }
+
         // Go to trailer, let's grab all those single bitmap header offsets
         if (stream->read(&trailer.count, sizeof(trailer.count)) != sizeof(trailer.count)) {
             return false;
@@ -82,26 +147,65 @@ namespace eka2l1::loader {
             return false;
         }
 
+        const std::uint64_t offset_table_size = sizeof(trailer.count)
+            + static_cast<std::uint64_t>(trailer.count) * sizeof(std::uint32_t);
+        if (offset_table_size > file_size - header.trailer_off) {
+            return false;
+        }
+
         trailer.sbm_offsets.resize(trailer.count);
         std::fill(trailer.sbm_offsets.begin(), trailer.sbm_offsets.end(), 0);
 
         sbm_headers.resize(trailer.count);
+        sbm_headers_loaded.assign(trailer.count, false);
 
-        auto do_load_header = [this](const std::size_t index) {
-            stream->seek(header.trailer_off + (index + 1) * 4, common::seek_where::beg);
+        const std::uint64_t bitmap_table_end = header.trailer_off + offset_table_size;
+        for (std::size_t i = 0; i < trailer.sbm_offsets.size(); ++i) {
+            stream->seek(header.trailer_off + (i + 1) * sizeof(std::uint32_t), common::seek_where::beg);
+            if (stream->read(&trailer.sbm_offsets[i], sizeof(std::uint32_t)) != sizeof(std::uint32_t)) {
+                return false;
+            }
+        }
 
-            if (stream->read(&trailer.sbm_offsets[index], 4) != 4) {
+        auto do_load_header = [this, file_size, bitmap_table_end](const std::size_t index) {
+            const std::uint64_t bitmap_offset = trailer.sbm_offsets[index];
+            const std::uint64_t minimum_bitmap_offset = is_rom_version
+                ? bitmap_table_end : sizeof(mbm_header);
+            const std::uint64_t maximum_bitmap_offset = is_rom_version
+                ? file_size : header.trailer_off;
+            if (bitmap_offset < minimum_bitmap_offset || bitmap_offset >= maximum_bitmap_offset) {
                 return false;
             }
 
-            // Remember the current offset first
-            if (is_rom_version) {
-                stream->seek(trailer.sbm_offsets[index] + 5 * sizeof(std::uint32_t), common::seek_where::beg);
-            } else {
-                stream->seek(trailer.sbm_offsets[index], common::seek_where::beg);
+            if (is_rom_version && (index + 1) < trailer.sbm_offsets.size()
+                && trailer.sbm_offsets[index + 1] <= trailer.sbm_offsets[index]) {
+                return false;
             }
 
+            // Remember the current offset first. ROM bitmaps have a five-word
+            // CBitwiseBitmap prefix before the SEpocBitmapHeader.
+            const std::uint64_t header_offset = is_rom_version
+                ? bitmap_offset + 5 * sizeof(std::uint32_t) : bitmap_offset;
+            const std::uint64_t header_end = is_rom_version ? file_size : header.trailer_off;
+            if (header_offset > header_end || header_end - header_offset < SBM_HEADER_WIRE_SIZE) {
+                return false;
+            }
+
+            stream->seek(header_offset, common::seek_where::beg);
+
             if (!sbm_headers[index].internalize(*stream)) {
+                return false;
+            }
+
+            std::size_t payload_size = 0;
+            if (!bitmap_payload_size(sbm_headers[index], payload_size)) {
+                return false;
+            }
+
+            // Reject a declared payload which cannot fit in this bitmap's
+            // bounded file span before any read or allocation can use it.
+            std::uint64_t data_offset = 0;
+            if (!bitmap_data_bounds(*this, index, data_offset, payload_size)) {
                 return false;
             }
 
@@ -110,6 +214,7 @@ namespace eka2l1::loader {
                 sbm_headers[index].compression -= ROM_BITMAP_COMPRESSION_BASE;
             }
 
+            sbm_headers_loaded[index] = true;
             return true;
         };
 
@@ -132,12 +237,6 @@ namespace eka2l1::loader {
 
                 if (!do_load_header(i))
                     return false;
-
-                if (is_rom_version && ((i + 1) < trailer.sbm_offsets.size())) {
-                    if (!do_load_header(i + 1)) {
-                        return false;
-                    }
-                }
             }
 
             index_to_loads.clear();
@@ -152,34 +251,26 @@ namespace eka2l1::loader {
             return false;
         }
 
-        sbm_header &single_bm_header = sbm_headers[index];
-
-        // If the dest pointer is null or the size are not sufficent enough, dest_max will contains
-        // the required size.
-        if (dest == nullptr || dest_max < single_bm_header.bitmap_size - single_bm_header.header_len) {
-            dest_max = single_bm_header.bitmap_size - single_bm_header.header_len;
-            return (dest == nullptr) ? true : false;
+        std::uint64_t data_offset = 0;
+        std::size_t payload_size = 0;
+        if (!bitmap_data_bounds(*this, index, data_offset, payload_size)) {
+            return false;
         }
 
-        std::size_t data_offset = bitmap_data_offset(index);
-
-        const std::size_t size_to_get = common::min<std::size_t>(dest_max, single_bm_header.bitmap_size - single_bm_header.header_len);
+        // If the dest pointer is null or the size is not sufficient, dest_max
+        // contains the required size without performing a stream read.
+        if (dest == nullptr || dest_max < payload_size) {
+            dest_max = payload_size;
+            return (dest == nullptr);
+        }
 
         const auto crr_pos = stream->tell();
-        stream->seek(data_offset, common::beg);
+        stream->seek(static_cast<std::int64_t>(data_offset), common::beg);
 
-        bool result = true;
-
-        // Assign with number of bytes we are getting.
-        dest_max = stream->read(dest, size_to_get);
-
-        // If the size read is not equal to the size function caller requested, we fail
-        if (dest_max != size_to_get) {
-            result = false;
-        }
+        dest_max = stream->read(dest, payload_size);
+        const bool result = (dest_max == payload_size);
 
         stream->seek(crr_pos, common::beg);
-
         return result;
     }
 
@@ -188,27 +279,39 @@ namespace eka2l1::loader {
             return false;
         }
 
+        std::uint64_t data_offset = 0;
+        std::size_t payload_size = 0;
+        if (!bitmap_data_bounds(*this, index, data_offset, payload_size)) {
+            return false;
+        }
+
         sbm_header &single_bm_header = sbm_headers[index];
-        std::size_t data_offset = bitmap_data_offset(index);
 
         const auto crr_pos = stream->tell();
-        stream->seek(data_offset, common::beg);
+        stream->seek(static_cast<std::int64_t>(data_offset), common::beg);
 
         bool success = true;
 
         std::size_t compressed_size = common::min<std::size_t>(static_cast<std::size_t>(stream->left()),
-            static_cast<std::size_t>(single_bm_header.bitmap_size - single_bm_header.header_len));
+            payload_size);
 
         if (single_bm_header.compression == 0) {
-            dest_max = compressed_size;
-
-            if (dest) {
-                stream->read(dest, dest_max);
+            if (!dest) {
+                dest_max = compressed_size;
+            } else if (dest_max < compressed_size) {
+                dest_max = compressed_size;
+                success = false;
+            } else {
+                dest_max = stream->read(dest, compressed_size);
+                success = (dest_max == compressed_size);
             }
         } else {
             if (compressed_size < common::MB(5)) {
                 std::vector<std::uint8_t> source_data(compressed_size);
-                stream->read(source_data.data(), source_data.size());
+                if (stream->read(source_data.data(), source_data.size()) != source_data.size()) {
+                    stream->seek(crr_pos, common::beg);
+                    return false;
+                }
 
                 switch (single_bm_header.compression) {
                 case 1: {
@@ -281,7 +384,7 @@ namespace eka2l1::loader {
         }
 
         stream->seek(crr_pos, common::beg);
-        return true;
+        return success;
     }
 
     bool mbm_file::save_bitmap_to_file(const std::size_t index, const host_path &name) {
@@ -342,21 +445,15 @@ namespace eka2l1::loader {
 
     std::size_t mbm_file::bitmap_data_offset(const std::size_t index) {
         if (!is_header_loaded(index)) {
-            return false;
+            return 0;
         }
 
-        sbm_header &single_bm_header = sbm_headers[index];
-        
-        std::size_t data_offset = 0;
-
-        if (is_rom_version) {
-            // They are usually aligned by 4, then data got padded at the end and the size increased
-            data_offset = ((index == trailer.sbm_offsets.size() - 1) ? stream->size() : trailer.sbm_offsets[index + 1])
-                 - (single_bm_header.bitmap_size - single_bm_header.header_len) & (~3);
-        } else {
-            data_offset = trailer.sbm_offsets[index] + single_bm_header.header_len;
+        std::uint64_t data_offset = 0;
+        std::size_t payload_size = 0;
+        if (!bitmap_data_bounds(*this, index, data_offset, payload_size)) {
+            return 0;
         }
 
-        return data_offset;
+        return static_cast<std::size_t>(data_offset);
     }
 }

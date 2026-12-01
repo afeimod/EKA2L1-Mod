@@ -92,9 +92,11 @@ public class CanvasWrapper {
 	}
 
 	public void drawImage(Image image, RectF dst) {
-		Bitmap bitmap = image.getBitmap();
+		Bitmap bitmap = image.getRenderBitmap();
 		bitmap.prepareToDraw();
-		canvas.drawBitmap(bitmap, image.getBounds(), dst, imgPaint);
+		// The destination is screen space; source coordinates are backing pixels,
+		// not MIDP logical units (and not unused bitmap capacity after a resize).
+		canvas.drawBitmap(bitmap, image.getPhysicalBounds(), dst, imgPaint);
 	}
 
 	public void fillRect(RectF rect) {

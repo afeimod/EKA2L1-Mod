@@ -75,6 +75,7 @@ add_library(epocservs
         include/services/fbs/font_store.h
         include/services/fbs/linked_font_config.h
         include/services/fbs/palette.h
+        include/services/fbs/texture_resources.h
         include/services/featmgr/featmgr.h
         include/services/fs/sec.h
         include/services/fs/fs.h
@@ -234,6 +235,7 @@ add_library(epocservs
         src/fbs/compress_queue.cpp
         src/fbs/fbs.cpp
         src/fbs/palette.cpp
+        src/fbs/texture_resources.cpp
         src/fbs/font_atlas.cpp
         src/fbs/impls/bitmap.cpp
         src/fbs/impls/font.cpp

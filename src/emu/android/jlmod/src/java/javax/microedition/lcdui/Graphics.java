@@ -53,6 +53,8 @@ public class Graphics implements
 
 	private final Canvas canvas;
 	private final Image image;
+	private Bitmap boundBitmap;
+	private int boundPpu;
 
 	private final Paint drawPaint = new Paint();
 	private final Paint fillPaint = new Paint();
@@ -72,25 +74,44 @@ public class Graphics implements
 
 	Graphics(Image image) {
 		this.image = image;
-		canvas = new Canvas(image.getBitmap());
-		canvas.clipRect(image.getBounds());
-		canvas.getClipBounds(clip);
+		boundBitmap = image.getRenderBitmap();
+		boundPpu = image.getPixelsPerUnit();
+		canvas = new Canvas(boundBitmap);
+		canvas.scale(boundPpu, boundPpu);
+		canvas.clipRect(0, 0, image.getWidth(), image.getHeight());
+		clip.set(0, 0, image.getWidth(), image.getHeight());
 		drawPaint.setStyle(Paint.Style.STROKE);
 		fillPaint.setStyle(Paint.Style.FILL);
 		drawPaint.setAntiAlias(false);
 		fillPaint.setAntiAlias(false);
 	}
 
+	/** Rebind an existing Graphics after Image's physical backing changes. */
+	void rebindImage() {
+		canvas.setBitmap(null);
+		boundBitmap = image.getRenderBitmap();
+		boundPpu = image.getPixelsPerUnit();
+		canvas.setBitmap(boundBitmap);
+		canvas.setMatrix(null);
+		canvas.scale(boundPpu, boundPpu);
+		canvas.clipRect(0, 0, image.getWidth(), image.getHeight());
+		canvas.translate(translateX, translateY);
+		canvas.clipRect(clip);
+	}
+
+	void resizeImageBounds(int width, int height) {
+		clip.set(0, 0, width, height);
+		rebindImage();
+	}
+
 	public void reset(float cl, float ct, float cr, float cb) {
 		setColor(0);
 		setFont(Font.getDefaultFont());
 		setStrokeStyle(SOLID);
-		canvas.setBitmap(null);
-		canvas.setBitmap(image.getBitmap());
-		canvas.clipRect(cl, ct, cr, cb);
-		canvas.getClipBounds(this.clip);
 		translateX = 0;
 		translateY = 0;
+		clip.set(Math.round(cl), Math.round(ct), Math.round(cr), Math.round(cb));
+		rebindImage();
 	}
 
 	public Canvas getCanvas() {
@@ -191,17 +212,13 @@ public class Graphics implements
 
 	public void setClip(int x, int y, int width, int height) {
 		clip.set(x, y, x + width, y + height);
-		canvas.setBitmap(null);
-		canvas.setBitmap(image.getBitmap());
-		canvas.translate(translateX, translateY);
-		canvas.clipRect(clip);
-		canvas.getClipBounds(clip);
+		rebindImage();
 	}
 
 	public void clipRect(int x, int y, int width, int height) {
-		clip.set(x, y, x + width, y + height);
-		canvas.clipRect(clip);
-		canvas.getClipBounds(clip);
+		Rect requested = new Rect(x, y, x + width, y + height);
+		clip.intersect(requested);
+		canvas.clipRect(x, y, x + width, y + height);
 	}
 
 	public int getClipX() {
@@ -363,7 +380,9 @@ public class Graphics implements
 			ly = y;
 		}
 
-		canvas.drawBitmap(image.getBitmap(), lx, ly, null);
+		Rect src = image.getPhysicalBounds();
+		RectF dst = new RectF(lx, ly, lx + image.getWidth(), ly + image.getHeight());
+		canvas.drawBitmap(image.getRenderBitmap(), src, dst, null);
 	}
 
 	public void drawSubstring(String str, int offset, int len, int x, int y, int anchor) {
@@ -399,7 +418,8 @@ public class Graphics implements
 		RectF dstR = rectF;
 		float dx;
 		float dy;
-		srcR.set(x_src, y_src, x_src + width, y_src + height);
+		srcR.set(x_src * image.getPixelsPerUnit(), y_src * image.getPixelsPerUnit(),
+				(x_src + width) * image.getPixelsPerUnit(), (y_src + height) * image.getPixelsPerUnit());
 
 		Matrix matrix = new Matrix();
 		switch (transform) {
@@ -420,7 +440,7 @@ public class Graphics implements
 				}
 
 				dstR.set(dx, dy, dx + width, dy + height);
-				canvas.drawBitmap(image.getBitmap(), srcR, dstR, null);
+				canvas.drawBitmap(image.getRenderBitmap(), srcR, dstR, null);
 				return;
 			}
 			case TRANS_ROT90:
@@ -475,7 +495,7 @@ public class Graphics implements
 		canvas.save();
 		canvas.concat(matrix);
 		try {
-			canvas.drawBitmap(image.getBitmap(), srcR, dstR, null);
+			canvas.drawBitmap(image.getRenderBitmap(), srcR, dstR, null);
 		} finally {
 			canvas.restore();
 		}
@@ -524,8 +544,12 @@ public class Graphics implements
 	public void copyArea(int x_src, int y_src, int width, int height,
 						 int x_dest, int y_dest, int anchor) {
 		if (width <= 0 || height <= 0) return;
-		final int[] pixels = new int[width * height];
-		image.getBitmap().getPixels(pixels, 0, width, x_src, y_src, width, height);
+		final int ppu = image.getPixelsPerUnit();
+		final int physicalWidth = width * ppu;
+		final int physicalHeight = height * ppu;
+		final Bitmap backing = image.getRenderBitmap();
+		final Bitmap snapshot = Bitmap.createBitmap(backing, x_src * ppu, y_src * ppu,
+				physicalWidth, physicalHeight);
 		float dx;
 		if ((anchor & Graphics.RIGHT) != 0) {
 			dx = x_dest - width;
@@ -542,24 +566,28 @@ public class Graphics implements
 		} else {
 			dy = y_dest;
 		}
-		canvas.drawBitmap(pixels, 0, width, dx, dy, width, height, false, null);
+		canvas.drawBitmap(snapshot, new Rect(0, 0, physicalWidth, physicalHeight),
+				new RectF(dx, dy, dx + width, dy + height), null);
+		if (snapshot != backing) snapshot.recycle();
 	}
 
 	public void getPixels(int[] pixels, int offset, int stride,
 						  int x, int y, int width, int height) {
-		Bitmap b = image.getBitmap();
-		int w = Math.min(width, b.getWidth() - x);
-		int h = Math.min(height, b.getHeight() - y);
-		b.getPixels(pixels, offset, stride, x, y, w, h);
+		int w = Math.min(width, image.getWidth() - x);
+		int h = Math.min(height, image.getHeight() - y);
+		image.getRGB(pixels, offset, stride, x, y, w, h);
 	}
 
 	public Bitmap getBitmap() {
 		return image.getBitmap();
 	}
 
-	void flush(Image image, int x, int y, int width, int height) {
-		rect.set(x, y, x + width, y + height);
-		canvas.drawBitmap(image.getBitmap(), rect, rect, null);
+	void flush(Image source, int x, int y, int width, int height) {
+		if (source == null || width <= 0 || height <= 0) return;
+		int ppu = source.getPixelsPerUnit();
+		Rect src = new Rect(x * ppu, y * ppu, (x + width) * ppu, (y + height) * ppu);
+		RectF dst = new RectF(x, y, x + width, y + height);
+		canvas.drawBitmap(source.getRenderBitmap(), src, dst, null);
 	}
 
 	@Override

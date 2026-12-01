@@ -40,6 +40,17 @@ TEST_CASE("Texture pack decodes guest packed sixteen bit texels", "[graphics][te
     REQUIRE_FALSE(texture_pixels_to_rgba(rgba, 1, 1, 0x1907, 0x8033, 1, rgba4444, 2));
 }
 
+TEST_CASE("ETC1 compressed subimage validation enforces block bounds and payload size", "[graphics][texture-pack]") {
+    REQUIRE(etc1_compressed_subimage_layout(8, 8, 0, 0, 4, 4, 8));
+    REQUIRE(etc1_compressed_subimage_layout(6, 5, 4, 4, 2, 1, 8)); // edge blocks may be partial
+    REQUIRE(etc1_compressed_subimage_layout(8, 8, 4, 0, 4, 8, 16));
+    REQUIRE_FALSE(etc1_compressed_subimage_layout(8, 8, 2, 0, 4, 4, 8)); // offset must be block-aligned
+    REQUIRE_FALSE(etc1_compressed_subimage_layout(8, 8, 0, 0, 2, 4, 8)); // partial blocks only at edge
+    REQUIRE_FALSE(etc1_compressed_subimage_layout(8, 8, 0, 0, 4, 4, 16)); // exact data size required
+    REQUIRE_FALSE(etc1_compressed_subimage_layout(8, 8, 4, 4, 8, 4, 16)); // out of bounds
+    REQUIRE_FALSE(etc1_compressed_subimage_layout(0, 8, 0, 0, 4, 4, 8));
+}
+
 TEST_CASE("Texture pack subimage updates preserve complete atlas contents", "[graphics][texture-pack]") {
     std::vector<std::uint8_t> image(3 * 2 * 4, 0);
     const std::vector<std::uint8_t> patch{1, 2, 3, 4, 5, 6, 7, 8};

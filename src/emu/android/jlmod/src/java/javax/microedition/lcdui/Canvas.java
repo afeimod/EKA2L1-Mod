@@ -143,7 +143,9 @@ public abstract class Canvas extends Displayable {
 	private boolean fullscreen;
 	private boolean visible;
 	private boolean sizeChangedCalled;
-	private static Image offscreen;
+	// Rendering buffers belong to this Canvas, including their HD backing scale.
+	// A static buffer could retain a previous game's 1x/2x configuration.
+	private Image offscreen;
 	private Image offscreenCopy;
 	private int onX, onY, onWidth, onHeight;
 	private long lastFrameTime = System.currentTimeMillis();
@@ -264,7 +266,7 @@ public abstract class Canvas extends Displayable {
 		int p = skinLayer != null && skinLayer.hasDisplayFrame() ? 0 : settings.screenPadding;
 		canvas.clipRect(p, p, displayWidth - p, displayHeight - p);
 		synchronized (bufferLock) {
-			offscreenCopy.getBitmap().prepareToDraw();
+			offscreenCopy.getRenderBitmap().prepareToDraw();
 			g.drawImage(offscreenCopy, virtualScreen);
 		}
 		if (fpsCounter != null) {
@@ -280,8 +282,11 @@ public abstract class Canvas extends Displayable {
 			Bitmap bitmap;
 			if (screenshotRawMode) {
 				synchronized (bufferLock) {
-					bitmap = Bitmap.createBitmap(offscreenCopy.getBitmap(), 0, 0,
-							offscreenCopy.getWidth(), offscreenCopy.getHeight());
+					// Raw screenshots expose rendered pixels, not the logical MIDP grid.
+					// Do not crop a 2x framebuffer using its logical dimensions.
+					Rect source = offscreenCopy.getPhysicalBounds();
+					bitmap = Bitmap.createBitmap(offscreenCopy.getRenderBitmap(), source.left, source.top,
+							source.width(), source.height());
 				}
 			} else {
 				bitmap = Bitmap.createBitmap(onWidth, onHeight, Bitmap.Config.ARGB_8888);
@@ -457,11 +462,23 @@ public abstract class Canvas extends Displayable {
 			float gt = 1.0f - 2.0f * virtualScreen.top / displayHeight;
 			float gr = 2.0f * virtualScreen.right / displayWidth - 1.0f;
 			float gb = 1.0f - 2.0f * virtualScreen.bottom / displayHeight;
-			float th = (float) height / offscreenCopy.getBitmap().getHeight();
-			float tw = (float) width / offscreenCopy.getBitmap().getWidth();
-			renderer.updateSize(gl, gt, gr, gb, th, tw);
+			// Bitmap capacity may exceed the active logical area after hiding the
+			// soft bar. UVs address physical pixels, including the HD backing scale.
+			float[] textureLimits;
+			synchronized (bufferLock) {
+				textureLimits = textureLimits(offscreenCopy);
+			}
+			renderer.updateSize(gl, gt, gr, gb, textureLimits[1], textureLimits[0]);
 		}
 		repaintInternal();
+	}
+
+	/** Active UV extent; logical image bounds must never be used as texture pixels. */
+	static float[] textureLimits(Image image) {
+		Rect active = image.getPhysicalBounds();
+		Bitmap bitmap = image.getRenderBitmap();
+		return new float[]{(float) active.width() / bitmap.getWidth(),
+				(float) active.height() / bitmap.getHeight()};
 	}
 
 	/**
@@ -748,7 +765,7 @@ public abstract class Canvas extends Displayable {
 			glDisable(GL_DEPTH_TEST);
 			glDepthMask(false);
 			initTex();
-			Bitmap bitmap = offscreenCopy.getBitmap();
+			Bitmap bitmap = offscreenCopy.getRenderBitmap();
 			program.loadVbo(vbo, bitmap.getWidth(), bitmap.getHeight());
 			if (settings.shader != null && settings.shader.values != null && program.uSetting >= 0) {
 				glUniform4fv(program.uSetting, 1, settings.shader.values, 0);
@@ -773,7 +790,7 @@ public abstract class Canvas extends Displayable {
 			glClear(GL_COLOR_BUFFER_BIT);
 			glEnable(GL_SCISSOR_TEST);
 			synchronized (bufferLock) {
-				GLUtils.texImage2D(GL_TEXTURE_2D, 0, offscreenCopy.getBitmap(), 0);
+				GLUtils.texImage2D(GL_TEXTURE_2D, 0, offscreenCopy.getRenderBitmap(), 0);
 			}
 			glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 			if (fpsCounter != null) {
@@ -804,7 +821,7 @@ public abstract class Canvas extends Displayable {
 			}
 			if (isStarted) {
 				mView.queueEvent(() -> {
-					Bitmap bitmap = offscreenCopy.getBitmap();
+					Bitmap bitmap = offscreenCopy.getRenderBitmap();
 					synchronized (vbo) {
 						program.loadVbo(vbo, bitmap.getWidth(), bitmap.getHeight());
 					}

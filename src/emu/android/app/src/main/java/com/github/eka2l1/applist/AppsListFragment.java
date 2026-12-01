@@ -171,8 +171,7 @@ public class AppsListFragment extends Fragment {
         phoneShell = requireActivity().findViewById(R.id.phone_shell);
         phoneScreen = view.findViewById(R.id.phone_home_screen);
         phonePicker = view.findViewById(R.id.phone_model_picker);
-        PhoneModel.migrateDefaultShell();
-        selectedShell = PhoneModel.parse(AppDataStore.getAndroidStore().getString(PhoneModel.PREF, "N5320"));
+        selectedShell = PhoneModel.parse(AppDataStore.getAndroidStore().getString(PhoneModel.PREF, "ULTRA"));
         phoneShell.setModel(selectedShell);
         phoneScreen.setAdapter(adapter);
         phoneScreen.setOptionsAction(() -> requireActivity().openOptionsMenu());
@@ -249,15 +248,17 @@ public class AppsListFragment extends Fragment {
     }
 
     private void syncPhoneToDevice() {
+        AppDataStore store = AppDataStore.getAndroidStore();
+        selectedShell = PhoneModel.parse(store.getString(PhoneModel.PREF, selectedShell.name()));
         String[] names = Emulator.getDevices(), codes = Emulator.getDeviceFirmwareCodes();
         int id = Emulator.getCurrentDevice();
         if (id < 0 || id >= names.length) { updatePhone(false, "系统未安装"); return; }
         PhoneModel actual = PhoneModel.forDevice(names[id], codes[id], Emulator.isTouchScreenDevice(codes[id]));
-        boolean same = actual == selectedShell.family();
+        boolean same = selectedShell.isCompatibleWith(actual);
         boolean[] touch = new boolean[names.length];
         for (int i = 0; i < names.length; i++) touch[i] = Emulator.isTouchScreenDevice(codes[i]);
         if (!same && selectedShell.findDevice(names, codes, touch) < 0) { updatePhone(false, "系统未安装"); return; }
-        if (!same) { selectedShell = actual; AppDataStore store = AppDataStore.getAndroidStore(); store.putString(PhoneModel.PREF, actual.name()); store.save(); }
+        if (!same) { selectedShell = actual; store.putString(PhoneModel.PREF, actual.name()); store.save(); }
         updatePhone(true, names[id]);
     }
 
@@ -269,16 +270,16 @@ public class AppsListFragment extends Fragment {
 
         int preferred = -1;
         for (int i = 0; i < names.length; i++) {
-            if (codes[i].equalsIgnoreCase("RM-409")
-                    || names[i].toLowerCase(java.util.Locale.ROOT).contains("5320")) {
+            if (codes[i].equalsIgnoreCase("RM-132") || codes[i].equalsIgnoreCase("RM-133")
+                    || names[i].toLowerCase(java.util.Locale.ROOT).contains("n73")) {
                 preferred = i;
                 break;
             }
         }
         if (preferred < 0) {
             for (int i = 0; i < names.length; i++) {
-                if (codes[i].equalsIgnoreCase("RM-132") || codes[i].equalsIgnoreCase("RM-133")
-                        || names[i].toLowerCase(java.util.Locale.ROOT).contains("n73")) {
+                if (codes[i].equalsIgnoreCase("RM-409")
+                        || names[i].toLowerCase(java.util.Locale.ROOT).contains("5320")) {
                     preferred = i;
                     break;
                 }
@@ -315,6 +316,7 @@ public class AppsListFragment extends Fragment {
         if (preferred < 0) preferred = 0;
 
         PhoneModel shell = PhoneModel.forDevice(names[preferred], codes[preferred], Emulator.isTouchScreenDevice(codes[preferred]));
+        selectedShell = shell;
         store.putString(PhoneModel.PREF, shell.name());
         store.save();
         if (preferred != Emulator.getCurrentDevice()) {

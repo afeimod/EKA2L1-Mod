@@ -19,6 +19,7 @@
 
 #include <dispatch/libraries/gles_shared/def.h>
 #include <dispatch/libraries/gles_shared/utils.h>
+#include <dispatch/libraries/gles_shared/texture_pixels.h>
 #include <dispatch/libraries/gles_shared/gles_shared.h>
 #include <dispatch/libraries/gles2/consts.h>
 #include <dispatch/libraries/gles2/def.h>
@@ -1152,6 +1153,14 @@ namespace eka2l1::dispatch {
         }
 
         return 0;
+    }
+
+    void gles_driver_texture::mark_render_target() {
+        // Attachment makes the texture a dynamic render target immediately; do not
+        // wait for the first draw, otherwise the attachment's setup upload can be
+        // incorrectly exported/replaced as a static asset.
+        restore_texture_pack_images();
+        render_target_ = true;
     }
 
     void gles_driver_texture::try_upscale() {
@@ -2417,6 +2426,78 @@ namespace eka2l1::dispatch {
     
         ctx->cmd_builder_.set_swizzle(tex->handle_value(), swizz[0], swizz[1], swizz[2], swizz[3]);
         tex->capture_compressed_texture_pack(sys, target, original_level, internal_format, data_pixels, image_size);
+    }
+
+    BRIDGE_FUNC_LIBRARY(void, gl_compressed_tex_sub_image_2d_emu, std::uint32_t target, std::int32_t level,
+        std::int32_t xoffset, std::int32_t yoffset, std::int32_t width, std::int32_t height,
+        std::uint32_t internal_format, std::uint32_t image_size, void *data_pixels) {
+        auto *ctx = get_es_shared_active_context(sys);
+        if (!ctx) return;
+        auto &controller = sys->get_dispatcher()->get_egl_controller();
+        if (level < 0 || level > GLES_EMU_MAX_TEXTURE_MIP_LEVEL || xoffset < 0 || yoffset < 0
+            || width < 0 || height < 0 || !data_pixels) {
+            controller.push_error(ctx, GL_INVALID_VALUE);
+            return;
+        }
+        auto *tex = ctx->binded_texture();
+        if (!tex || !tex->handle_value()) {
+            controller.push_error(ctx, GL_INVALID_OPERATION);
+            return;
+        }
+        const auto target_error = tex->target_matched(target);
+        if (target_error) {
+            controller.push_error(ctx, target_error);
+            return;
+        }
+        if (target != GL_TEXTURE_2D_EMU) {
+            controller.push_error(ctx, GL_INVALID_ENUM);
+            return;
+        }
+        eka2l1::vec2 level_size;
+        std::uint32_t level_format = 0;
+        bool compressed = false;
+        drivers::texture_format native_format;
+        drivers::texture_data_type native_type;
+        if (!tex->get_image_info(target, level, level_size, level_format, compressed, native_format, native_type)
+            || !compressed || level_format != internal_format || native_type != drivers::texture_data_type::compressed) {
+            controller.push_error(ctx, GL_INVALID_OPERATION);
+            return;
+        }
+        if (width == 0 || height == 0) return;
+        if (xoffset > level_size.x || yoffset > level_size.y || width > level_size.x - xoffset
+            || height > level_size.y - yoffset) {
+            controller.push_error(ctx, GL_INVALID_VALUE);
+            return;
+        }
+        // ETC1 is the only currently supported format with independently addressable
+        // compressed blocks in this GLES bridge. PVRTC and palette formats are whole-image.
+        if (internal_format != GL_ETC1_RGB8_OES_EMU) {
+            controller.push_error(ctx, GL_INVALID_ENUM);
+            return;
+        }
+        if ((xoffset & 3) || (yoffset & 3)
+            || ((width & 3) && xoffset + width != level_size.x)
+            || ((height & 3) && yoffset + height != level_size.y)) {
+            controller.push_error(ctx, GL_INVALID_OPERATION);
+            return;
+        }
+        if (!etc1_compressed_subimage_layout(level_size.x, level_size.y, xoffset, yoffset,
+                width, height, image_size)) {
+            controller.push_error(ctx, GL_INVALID_VALUE);
+            return;
+        }
+        if (tex->capture_compressed_texture_pack_subimage(sys, target, level, internal_format,
+                data_pixels, image_size, xoffset, yoffset, width, height)) {
+            return;
+        }
+        ctx->cmd_builder_.update_texture(tex->handle_value(), reinterpret_cast<const char *>(data_pixels),
+            image_size, static_cast<std::uint8_t>(level), native_format, drivers::texture_data_type::compressed,
+            eka2l1::vec3(xoffset, yoffset, 0), eka2l1::vec3(width, height, 0), 0, 1);
+        tex->set_mipmap_generated(false);
+        if (tex->auto_regenerate_mipmap()) {
+            ctx->cmd_builder_.regenerate_mips(tex->handle_value());
+            tex->set_mipmap_generated(true);
+        }
     }
 
     BRIDGE_FUNC_LIBRARY(void, gl_tex_image_2d_emu, std::uint32_t target, std::int32_t level, std::int32_t internal_format,

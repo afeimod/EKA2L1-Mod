@@ -38,6 +38,7 @@
 #include <common/hash.h>
 
 #include <drivers/graphics/common.h>
+#include <drivers/graphics/texture_pack.h>
 
 #include <atomic>
 #include <array>
@@ -46,6 +47,7 @@
 #include <optional>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace eka2l1 {
     struct file;
@@ -350,6 +352,26 @@ namespace eka2l1 {
         explicit fbs_bitmap_data_info();
     };
 
+    struct texture_resource_bitmap_fingerprint {
+        std::uint64_t pixels_hash = 0;
+        std::uint32_t width = 0;
+        std::uint32_t height = 0;
+        std::uint32_t byte_width = 0;
+        std::uint32_t bitmap_size = 0;
+        std::uint32_t header_len = 0;
+        std::uint32_t bit_per_pixel = 0;
+        std::uint32_t color = 0;
+        std::uint32_t uid = 0;
+        std::uint32_t compression = 0;
+
+        bool matches(const texture_resource_bitmap_fingerprint &other) const {
+            return pixels_hash == other.pixels_hash && width == other.width && height == other.height
+                && byte_width == other.byte_width && bitmap_size == other.bitmap_size
+                && header_len == other.header_len && bit_per_pixel == other.bit_per_pixel
+                && color == other.color && uid == other.uid && compression == other.compression;
+        }
+    };
+
     class fbs_server : public service::typical_server {
         friend struct fbscli;
         friend struct fbsfont;
@@ -374,6 +396,14 @@ namespace eka2l1 {
 
         std::unordered_map<fbsbitmap_cache_info, fbsbitmap *> shared_bitmaps;
         std::unordered_map<address, fbsbitmap *> rom_bitmaps_;
+
+        // Deep export walks the original MBM/AIF resource table once per app and root.
+        // It intentionally does not infer assets from mutable GDI snapshots.
+        drivers::texture_pack_manager texture_packs_;
+        std::mutex texture_resource_scan_mutex_;
+        std::unordered_set<std::string> texture_resource_scans_;
+        std::mutex texture_resource_origins_mutex_;
+        std::unordered_map<epoc::bitwise_bitmap *, texture_resource_bitmap_fingerprint> texture_resource_origins_;
 
         std::unique_ptr<epoc::chunk_allocator> shared_chunk_allocator;
         std::unique_ptr<epoc::chunk_allocator> large_chunk_allocator;
@@ -430,6 +460,10 @@ namespace eka2l1 {
         const std::array<std::uint32_t, 256> &palette_256() const {
             return palette_256_;
         }
+
+        void track_texture_resource_bitmap(epoc::bitwise_bitmap *bitmap);
+        void forget_texture_resource_bitmap(epoc::bitwise_bitmap *bitmap);
+        bool is_unchanged_texture_resource_bitmap(epoc::bitwise_bitmap *bitmap);
 
         void connect(service::ipc_context &context) override;
 

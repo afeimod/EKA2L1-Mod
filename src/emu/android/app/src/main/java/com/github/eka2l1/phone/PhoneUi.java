@@ -23,7 +23,6 @@ public final class PhoneUi {
         }
     }
     public static PhoneShellLayout wrap(Activity activity, View content, boolean toolbarNeeded) {
-        PhoneModel.migrateDefaultShell();
         PhoneShellLayout shell=new PhoneShellLayout(activity);shell.setId(R.id.phone_shell);shell.setScaledUi(true);
         shell.setModel(PhoneModel.parse(AppDataStore.getAndroidStore().getString(PhoneModel.PREF,"ULTRA")));
         LinearLayout screen=new LinearLayout(activity);screen.setOrientation(LinearLayout.VERTICAL);

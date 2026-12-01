@@ -16,7 +16,6 @@ public enum PhoneModel {
     N8_LANDSCAPE("Nokia N8 横屏", "S60V5 / Symbian^3", "n8", 850, 430, 132, 53, 586, 324);
 
     public static final String PREF = "phone-shell";
-    private static final String DEFAULT_MIGRATION = "phone-shell-ultra-default-v2";
     public final String title, platform;
     public final float width, height;
     public final android.graphics.RectF screen;
@@ -34,16 +33,6 @@ public enum PhoneModel {
 
     public static PhoneModel parse(String name) {
         try { return valueOf(name); } catch (Exception ignored) { return N73; }
-    }
-
-    /** Move first-run shell users to the N73-family shell without replacing explicit choices. */
-    public static void migrateDefaultShell() {
-        com.github.eka2l1.settings.AppDataStore store=com.github.eka2l1.settings.AppDataStore.getAndroidStore();
-        if(store.getBoolean(DEFAULT_MIGRATION,false))return;
-        String selected=store.getString(PREF,null);
-        if("ULTRA".equals(selected))store.putString(PREF,N73.name());
-        store.putBoolean(DEFAULT_MIGRATION,true);
-        store.save();
     }
 
     public static PhoneModel forDevice(String name, String code, boolean touch) {
@@ -67,14 +56,23 @@ public enum PhoneModel {
 
     public PhoneModel oriented(boolean landscape) {
         if (this == QD) return QD;
-        if (this == ULTRA || this == ULTRA_LANDSCAPE) return landscape ? ULTRA_LANDSCAPE : ULTRA;
-        if (this == N5320 || this == N5320_LANDSCAPE) return landscape ? N5320_LANDSCAPE : N5320;
+        // S60v3 shells share the N86 landscape chassis; keep the selected portrait shell.
+        if (this == ULTRA || this == ULTRA_LANDSCAPE) return landscape ? N86_MEDIA : ULTRA;
+        if (this == N5320 || this == N5320_LANDSCAPE) return landscape ? N86_MEDIA : N5320;
         if (this == N8 || this == N8_LANDSCAPE) return landscape ? N8_LANDSCAPE : N8;
         if (this == N86 || this == N86_MEDIA) return landscape ? N86_MEDIA : N86;
         return landscape ? N86_MEDIA : N73;
     }
 
     public PhoneModel family(){return this == ULTRA || this == ULTRA_LANDSCAPE ? N73 : this == N8_LANDSCAPE ? N8 : this == N5320_LANDSCAPE ? N5320 : this == N86 || this == N86_MEDIA ? N73 : this;}
+
+    /** Compatible S60v3 ROMs do not replace a user's visual shell selection. */
+    public boolean isCompatibleWith(PhoneModel device) {
+        PhoneModel selectedFamily = family(), deviceFamily = device.family();
+        if (selectedFamily == deviceFamily) return true;
+        return (selectedFamily == N73 || selectedFamily == N5320)
+                && (deviceFamily == N73 || deviceFamily == N5320);
+    }
 
     public static void applyOrientation(android.app.Activity activity){
         com.github.eka2l1.settings.AppDataStore store=com.github.eka2l1.settings.AppDataStore.getAndroidStore();

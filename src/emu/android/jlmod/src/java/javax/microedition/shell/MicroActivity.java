@@ -48,6 +48,8 @@ import android.widget.FrameLayout;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.activity.OnBackPressedCallback;
@@ -75,6 +77,7 @@ import java.util.Objects;
 import javax.microedition.lcdui.Canvas;
 import javax.microedition.lcdui.Displayable;
 import javax.microedition.lcdui.Form;
+import javax.microedition.lcdui.TextureResources;
 import javax.microedition.lcdui.ViewHandler;
 import javax.microedition.lcdui.event.SimpleEvent;
 import javax.microedition.lcdui.keyboard.VirtualKeyboard;
@@ -564,6 +567,8 @@ public class MicroActivity extends AppCompatActivity {
 			showExitConfirmation();
 		} else if (id == R.id.action_save_log) {
 			saveLog();
+		} else if (id == R.id.action_texture_options) {
+			showTextureOptions();
 		} else if (id == R.id.action_lock_orientation) {
 			if (item.isChecked()) {
 				VirtualKeyboard vk = ContextHolder.getVk();
@@ -588,6 +593,46 @@ public class MicroActivity extends AppCompatActivity {
 			handleVkOptions(id);
 		}
 		return true;
+	}
+
+	private void showTextureOptions() {
+		int padding = Math.round(24 * getResources().getDisplayMetrics().density);
+		LinearLayout content = new LinearLayout(this);
+		content.setOrientation(LinearLayout.VERTICAL);
+		content.setPadding(padding, padding / 2, padding, padding / 2);
+
+		AppCompatCheckBox dump = new AppCompatCheckBox(this);
+		dump.setText("导出游戏内部图片 PNG");
+		dump.setChecked(TextureResources.isDumpEnabled());
+		content.addView(dump);
+		AppCompatCheckBox replace = new AppCompatCheckBox(this);
+		replace.setText("启用高清 PNG 替换（整数等比放大）");
+		replace.setChecked(TextureResources.isReplaceEnabled());
+		content.addView(replace);
+
+		TextView details = new TextView(this);
+		details.setText("扫描当前游戏资源包，并识别运行时解码的图片；Canvas 截图和双缓冲不会作为贴图导出。"
+				+ "\n高清替换保持游戏逻辑坐标，普通画布使用 2× 缓冲；部分扩展接口会回退到 1×。"
+				+ "\n保存后请完全退出并重启游戏。"
+				+ "\n\n导出目录：\n" + TextureResources.getDumpPath()
+				+ "\n\n替换目录：\n" + TextureResources.getReplacementPath());
+		details.setTextIsSelectable(true);
+		content.addView(details);
+		ScrollView scroll = new ScrollView(this);
+		scroll.addView(content);
+		new AlertDialog.Builder(this)
+				.setTitle("纹理资源")
+				.setView(scroll)
+				.setPositiveButton(android.R.string.ok, (dialog, which) -> {
+					try {
+						TextureResources.setOptions(dump.isChecked(), replace.isChecked());
+						Toast.makeText(this, "纹理设置已保存，请完全退出并重启游戏", Toast.LENGTH_LONG).show();
+					} catch (IOException e) {
+						Toast.makeText(this, "纹理设置保存失败: " + e.getMessage(), Toast.LENGTH_LONG).show();
+					}
+				})
+				.setNegativeButton(android.R.string.cancel, null)
+				.show();
 	}
 
 	private void lockOrientation() {

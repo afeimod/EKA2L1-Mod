@@ -67,6 +67,7 @@ namespace eka2l1::loader {
         mbm_trailer trailer;
 
         std::vector<sbm_header> sbm_headers;
+        std::vector<bool> sbm_headers_loaded;
         common::ro_stream *stream;
 
         // What index you want to load, throw hear before calling do_read_headers.

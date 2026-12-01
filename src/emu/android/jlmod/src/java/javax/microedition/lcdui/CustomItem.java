@@ -60,7 +60,7 @@ public abstract class CustomItem extends Item {
 		protected void onDraw(Canvas canvas) {
 			super.onDraw(canvas);
 			view.setMinimumHeight((int) bounds.bottom);
-			canvas.drawBitmap(offscreen.getBitmap(), null, bounds, null);
+			canvas.drawBitmap(offscreen.getRenderBitmap(), offscreen.getPhysicalBounds(), bounds, null);
 		}
 
 		@SuppressLint("ClickableViewAccessibility")

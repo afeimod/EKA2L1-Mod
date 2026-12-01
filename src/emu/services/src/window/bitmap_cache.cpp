@@ -311,8 +311,11 @@ namespace eka2l1::epoc {
         // Only explicit client-owned, immutable sampling snapshots may be replaced.
         // Backing bitmap synchronization must continue to see the guest's pixels.
         drivers::texture_pack_options pack_options;
-        if (snapshot && game_uid && kern && kern->get_app_settings() && bmp->uid_ == epoc::bitwise_bitmap_uid) {
-            if (auto *setting = kern->get_app_settings()->get_setting(game_uid)) {
+        if (snapshot && game_uid && kern && kern->get_app_settings() && bmp->uid_ == epoc::bitwise_bitmap_uid
+            && fbss_) {
+            if (auto *setting = kern->get_app_settings()->get_setting(game_uid); setting
+                && (setting->texture_dump || (setting->texture_replace && driver->get_current_api() == drivers::graphic_api::opengl))
+                && fbss_->is_unchanged_texture_resource_bitmap(bmp)) {
                 pack_options.dump = setting->texture_dump;
                 pack_options.replace = setting->texture_replace && driver->get_current_api() == drivers::graphic_api::opengl;
                 pack_options.root = setting->texture_pack_path.empty()
@@ -535,39 +538,44 @@ namespace eka2l1::epoc {
 
             auto upload_size = bmp->header_.size_pixels;
             auto upload_bpp = suit_bpp;
-            if (use_pack) {
+            if (use_pack && fbss_ && fbss_->is_unchanged_texture_resource_bitmap(bmp)) {
                 try {
                     auto mode = bmp->settings_.current_display_mode();
                     if (mode == epoc::display_mode::none) {
                         mode = bmp->settings_.initial_display_mode();
                     }
-                    std::vector<std::uint8_t> rgba;
-                    if (bitmap_upload_to_rgba(rgba, reinterpret_cast<const std::uint8_t *>(data_pointer), raw_size,
-                            upload_size.x, upload_size.y, suit_bpp, pixels_per_line,
-                            epoc::is_display_mode_alpha(mode), mode == epoc::display_mode::color16map)) {
-                        auto replacement = texture_packs_.process(game_uid, pack_options, "fbs", 0,
-                            upload_size.x, upload_size.y, rgba.data());
-                        if (replacement && replacement->width > 0 && replacement->height > 0
-                            && replacement->width <= driver->max_texture_size() && replacement->height <= driver->max_texture_size()
-                            && replacement->rgba.size() == static_cast<std::size_t>(replacement->width) * replacement->height * 4
-                            && replacement->rgba.size() <= std::numeric_limits<std::uint32_t>::max()) {
-                            const auto replacement_size = static_cast<std::uint32_t>(replacement->rgba.size());
-                            auto replacement_data = std::make_unique<char[]>(replacement_size);
-                            for (std::size_t p = 0; p < replacement_size; p += 4) {
-                                const auto *s = replacement->rgba.data() + p;
-                                auto *d = reinterpret_cast<std::uint8_t *>(replacement_data.get()) + p;
-                                const unsigned alpha = s[3];
-                                d[0] = mode == epoc::display_mode::color16map ? (unsigned(s[2]) * alpha + 127) / 255 : s[2];
-                                d[1] = mode == epoc::display_mode::color16map ? (unsigned(s[1]) * alpha + 127) / 255 : s[1];
-                                d[2] = mode == epoc::display_mode::color16map ? (unsigned(s[0]) * alpha + 127) / 255 : s[0];
-                                d[3] = s[3];
+                    const auto width = upload_size.x;
+                    const auto height = upload_size.y;
+                    if (width > 0 && height > 0 && width <= 8192 && height <= 8192
+                        && static_cast<std::size_t>(width) * height <= (64ull * 1024ull * 1024ull) / 4) {
+                        std::vector<std::uint8_t> rgba(static_cast<std::size_t>(width) * height * 4);
+                        common::wo_buf_stream rgba_stream(rgba.data(), rgba.size());
+                        if (convert_to_rgba8888(fbss_, bmp, rgba_stream, false)) {
+                            auto replacement = texture_packs_.process(game_uid, pack_options, "fbs", 0,
+                                width, height, rgba.data());
+                            if (replacement && replacement->width > 0 && replacement->height > 0
+                                && replacement->width <= driver->max_texture_size() && replacement->height <= driver->max_texture_size()
+                                && replacement->rgba.size() == static_cast<std::size_t>(replacement->width) * replacement->height * 4
+                                && replacement->rgba.size() <= std::numeric_limits<std::uint32_t>::max()) {
+                                const auto replacement_size = static_cast<std::uint32_t>(replacement->rgba.size());
+                                auto replacement_data = std::make_unique<char[]>(replacement_size);
+                                for (std::size_t p = 0; p < replacement_size; p += 4) {
+                                    const auto *s = replacement->rgba.data() + p;
+                                    auto *d = reinterpret_cast<std::uint8_t *>(replacement_data.get()) + p;
+                                    const unsigned alpha = s[3];
+                                    d[0] = mode == epoc::display_mode::color16map ? (unsigned(s[2]) * alpha + 127) / 255 : s[2];
+                                    d[1] = mode == epoc::display_mode::color16map ? (unsigned(s[1]) * alpha + 127) / 255 : s[1];
+                                    d[2] = mode == epoc::display_mode::color16map ? (unsigned(s[0]) * alpha + 127) / 255 : s[0];
+                                    // The existing 8-bit grayscale GPU path samples gray as alpha.
+                                    d[3] = suit_bpp == 8 ? s[0] : s[3];
+                                }
+                                delete[] data_pointer;
+                                data_pointer = replacement_data.release();
+                                raw_size = replacement_size;
+                                upload_size = eka2l1::vec2(replacement->width, replacement->height);
+                                upload_bpp = 32;
+                                pixels_per_line = replacement->width;
                             }
-                            delete[] data_pointer;
-                            data_pointer = replacement_data.release();
-                            raw_size = replacement_size;
-                            upload_size = eka2l1::vec2(replacement->width, replacement->height);
-                            upload_bpp = 32;
-                            pixels_per_line = replacement->width;
                         }
                     }
                 } catch (const std::exception &error) {

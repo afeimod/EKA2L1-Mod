@@ -91,6 +91,19 @@ namespace eka2l1::dispatch {
         }
     }
 
+    bool gles_driver_texture::get_image_info(std::uint32_t target, std::int32_t level, eka2l1::vec2 &size,
+        std::uint32_t &format, bool &compressed, drivers::texture_format &native_format,
+        drivers::texture_data_type &native_type) const {
+        const auto found = images_.find({target, level});
+        if (found == images_.end()) return false;
+        size = found->second.size;
+        format = found->second.format;
+        compressed = found->second.compressed;
+        native_format = found->second.native_format;
+        native_type = found->second.native_type;
+        return true;
+    }
+
     bool gles_driver_texture::prepare_texture_pack_upload(std::uint32_t target, std::int32_t level) {
         if (target != GL_TEXTURE_2D_EMU || render_target_) return false;
         const auto base = images_.find({target, 0});
@@ -284,6 +297,53 @@ namespace eka2l1::dispatch {
                 image.source.reset();
                 image.native_compressed.reset();
             }
+        }
+    }
+
+    bool gles_driver_texture::capture_compressed_texture_pack_subimage(eka2l1::system *sys,
+        std::uint32_t target, std::int32_t level, std::uint32_t format, const void *pixels,
+        std::size_t bytes, int x, int y, int width, int height) {
+        constexpr std::uint32_t etc1 = GL_ETC1_RGB8_OES_EMU;
+        const auto found = images_.find({target, level});
+        if (target != GL_TEXTURE_2D_EMU || format != etc1 || !pixels || found == images_.end()) return false;
+        const auto base = images_.find({target, 0});
+        const bool protected_mip = level > 0 && base != images_.end() && base->second.pack_replaced;
+        std::uint32_t uid = 0;
+        drivers::texture_pack_options options;
+        const bool enabled = pack_options(sys, uid, options);
+        if (protected_mip && (!enabled || !options.replace)) {
+            restore_texture_pack_images();
+            return false;
+        }
+        if (!enabled && !protected_mip) return false;
+        const int image_width = found->second.size.x;
+        const int image_height = found->second.size.y;
+        if (!etc1_compressed_subimage_layout(image_width, image_height, x, y, width, height, bytes)) return false;
+        const int blocks_x = width / 4 + (width % 4 != 0);
+        const int blocks_y = height / 4 + (height % 4 != 0);
+
+        try {
+            std::vector<std::uint8_t> rgba(static_cast<std::size_t>(width) * height * 4, 255);
+            const auto *source = static_cast<const std::uint8_t *>(pixels);
+            for (int by = 0; by < blocks_y; ++by) for (int bx = 0; bx < blocks_x; ++bx) {
+                const auto *block = source + (static_cast<std::size_t>(by) * blocks_x + bx) * 8;
+                const auto word = [](const std::uint8_t *p) {
+                    return (std::uint32_t(p[0]) << 24) | (std::uint32_t(p[1]) << 16)
+                        | (std::uint32_t(p[2]) << 8) | p[3];
+                };
+                std::uint8_t rgb[4 * 4 * 3]{};
+                decompressBlockETC2(word(block), word(block + 4), rgb, 4, 4, 0, 0);
+                for (int py = 0; py < 4 && by * 4 + py < height; ++py)
+                    for (int px = 0; px < 4 && bx * 4 + px < width; ++px)
+                        std::copy_n(rgb + (py * 4 + px) * 3, 3,
+                            rgba.data() + (static_cast<std::size_t>(by * 4 + py) * width + bx * 4 + px) * 4);
+            }
+            return capture_texture_pack(sys, target, level, GL_RGBA_EMU, GL_UNSIGNED_BYTE_EMU,
+                rgba.data(), rgba.size(), 1, true, x, y, width, height);
+        } catch (const std::exception &error) {
+            LOG_WARN(HLE_DISPATCHER, "Compressed texture subimage pack skipped: {}", error.what());
+            if (protected_mip || found->second.pack_replaced) restore_texture_pack_images();
+            return false;
         }
     }
 

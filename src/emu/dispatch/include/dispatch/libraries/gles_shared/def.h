@@ -254,6 +254,9 @@ namespace eka2l1::dispatch {
         }
 
         // Full uploads consult this before recording GPU writes; an HD base owns all GPU mip levels.
+        bool get_image_info(std::uint32_t target, std::int32_t level, eka2l1::vec2 &size,
+            std::uint32_t &format, bool &compressed, drivers::texture_format &native_format,
+            drivers::texture_data_type &native_type) const;
         bool prepare_texture_pack_upload(std::uint32_t target, std::int32_t level);
         void set_texture_pack_native_format(std::uint32_t target, std::int32_t level,
             drivers::texture_format internal_format, drivers::texture_format format,
@@ -263,9 +266,13 @@ namespace eka2l1::dispatch {
         bool capture_texture_pack(eka2l1::system *sys, std::uint32_t target, std::int32_t level,
             std::uint32_t format, std::uint32_t type, const void *pixels, std::size_t bytes,
             std::uint32_t alignment, bool subimage = false, int x = 0, int y = 0, int width = 0, int height = 0);
+        bool capture_compressed_texture_pack_subimage(eka2l1::system *sys, std::uint32_t target,
+            std::int32_t level, std::uint32_t format, const void *pixels, std::size_t bytes,
+            int x, int y, int width, int height);
         bool capture_compressed_texture_pack(eka2l1::system *sys, std::uint32_t target, std::int32_t level,
             std::uint32_t format, const void *pixels, std::size_t bytes);
 
+        void mark_render_target();
         void try_upscale();
         void sync_parameters_with_driver();
         void set_min_filter(const std::uint32_t min_filter);

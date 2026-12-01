@@ -30,10 +30,14 @@
 
 #include <services/fbs/fbs.h>
 #include <services/fbs/palette.h>
+#include <services/fbs/texture_resources.h>
+#include <config/app_settings.h>
+#include <config/config.h>
 #include <services/fs/fs.h>
 #include <services/window/common.h>
 
 #include <kernel/kernel.h>
+#include <kernel/process.h>
 #include <system/epoc.h>
 #include <utils/err.h>
 #include <utils/guest/akn.h>
@@ -47,6 +51,10 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cstring>
+
+#define XXH_INLINE_ALL
+#include <xxhash.h>
 
 namespace eka2l1 {
 
@@ -684,6 +692,7 @@ namespace eka2l1 {
             std::uint32_t aif_v2_uid = 0;
             static constexpr std::uint32_t expected_aifv2_uid = 0x101FB032;
 
+            std::uint64_t mbm_base_offset = 0;
             bool found_embedded = false;
 
             if ((stream.read(&aif_v2_uid, 4) == 4) && (aif_v2_uid == expected_aifv2_uid)) {
@@ -696,6 +705,7 @@ namespace eka2l1 {
                             stream.size() - ptr_start);
 
                         stream_for_mbm_read = ref_stream.get();
+                        mbm_base_offset = ptr_start;
                         found_embedded = true;
                     }
                 }
@@ -717,6 +727,34 @@ namespace eka2l1 {
             if (!mbmf_.is_header_loaded(load_options->bitmap_id)) {
                 ctx->complete(epoc::error_not_found);
                 return;
+            }
+
+            // Export the original table, independently of the index requested by the game.
+            // Keep this optional work outside the requested bitmap's IPC error path.
+            try {
+                auto *process = ctx->msg->own_thr->owning_process();
+                auto *settings = fbss->kern->get_app_settings();
+                const std::uint32_t uid = process ? process->get_uid() : 0;
+                auto *setting = settings && uid ? settings->get_setting(uid) : nullptr;
+                if (setting && setting->texture_dump) {
+                    drivers::texture_pack_options options;
+                    options.dump = true;
+                    options.root = setting->texture_pack_path.empty()
+                        ? (fbss->kern->get_config()->storage / "textures").utf8() : setting->texture_pack_path;
+                    const auto scan_key = fmt::format("{}:{}:{}:{}:{}:{}", uid, process->unique_id(),
+                        options.root, common::ucs2_to_utf8(source->file_name()), stream.size(), mbm_base_offset);
+                    bool scan = false;
+                    {
+                        const std::lock_guard<std::mutex> guard(fbss->texture_resource_scan_mutex_);
+                        scan = fbss->texture_resource_scans_.insert(scan_key).second;
+                    }
+                    if (scan) {
+                        export_texture_resource_table(fbss, stream, mbm_base_offset, mbmf_,
+                            uid, options, fbss->texture_packs_);
+                    }
+                }
+            } catch (const std::exception &error) {
+                LOG_WARN(SERVICE_FBS, "Optional bitmap resource export failed: {}", error.what());
             }
 
             // With doing that, we can now finally start loading to bitmap properly. So let's do it,
@@ -773,6 +811,7 @@ namespace eka2l1 {
             bws_bmp->header_.compression = epoc::bitmap_file_no_compression;
             bws_bmp->compressed_in_ram_ = false;
             bws_bmp->post_construct(fbss);
+            fbss->track_texture_resource_bitmap(bws_bmp);
 
             bmp = make_new<fbsbitmap>(fbss, bws_bmp, static_cast<bool>(load_options->share), support_dirty_bitmap);
         }
@@ -1074,6 +1113,100 @@ namespace eka2l1 {
         return bmp;
     }
 
+    namespace {
+        constexpr std::size_t max_texture_resource_fingerprint_bytes = 256ull * 1024ull * 1024ull;
+
+        bool make_texture_resource_fingerprint(fbs_server *serv, epoc::bitwise_bitmap *bitmap,
+            texture_resource_bitmap_fingerprint &fingerprint) {
+            if (!serv || !bitmap || bitmap->uid_ != epoc::bitwise_bitmap_uid) {
+                return false;
+            }
+
+            const auto &header = bitmap->header_;
+            if (header.size_pixels.x <= 0 || header.size_pixels.y <= 0
+                || header.size_pixels.x > 8192 || header.size_pixels.y > 8192
+                || static_cast<std::size_t>(header.size_pixels.x) * header.size_pixels.y > max_texture_resource_fingerprint_bytes / 4
+                || header.header_len > sizeof(loader::sbm_header) || header.bitmap_size < header.header_len) {
+                return false;
+            }
+
+            const std::size_t data_size = header.bitmap_size - header.header_len;
+            if (!data_size || data_size > max_texture_resource_fingerprint_bytes) {
+                return false;
+            }
+
+            const auto *pixels = bitmap->data_pointer(serv);
+            if (!pixels || serv->readable_bytes_from(pixels) < data_size) {
+                return false;
+            }
+
+            fingerprint.pixels_hash = XXH3_64bits_withSeed(pixels, data_size, 0xF85B17A9ull);
+            fingerprint.width = static_cast<std::uint32_t>(header.size_pixels.x);
+            fingerprint.height = static_cast<std::uint32_t>(header.size_pixels.y);
+            fingerprint.byte_width = static_cast<std::uint32_t>(bitmap->byte_width_);
+            fingerprint.bitmap_size = header.bitmap_size;
+            fingerprint.header_len = header.header_len;
+            fingerprint.bit_per_pixel = header.bit_per_pixels;
+            fingerprint.color = header.color;
+            fingerprint.uid = bitmap->uid_;
+            fingerprint.compression = bitmap->compression_type();
+            return true;
+        }
+    }
+
+    void fbs_server::track_texture_resource_bitmap(epoc::bitwise_bitmap *bitmap) {
+        texture_resource_bitmap_fingerprint fingerprint;
+        if (!make_texture_resource_fingerprint(this, bitmap, fingerprint)) {
+            return;
+        }
+
+        const std::lock_guard<std::mutex> guard(texture_resource_origins_mutex_);
+        texture_resource_origins_[bitmap] = fingerprint;
+    }
+
+    void fbs_server::forget_texture_resource_bitmap(epoc::bitwise_bitmap *bitmap) {
+        const std::lock_guard<std::mutex> guard(texture_resource_origins_mutex_);
+        texture_resource_origins_.erase(bitmap);
+    }
+
+    bool fbs_server::is_unchanged_texture_resource_bitmap(epoc::bitwise_bitmap *bitmap) {
+        if (!bitmap) {
+            return false;
+        }
+
+        texture_resource_bitmap_fingerprint expected;
+        {
+            const std::lock_guard<std::mutex> guard(texture_resource_origins_mutex_);
+            const auto found = texture_resource_origins_.find(bitmap);
+            if (found == texture_resource_origins_.end()) {
+                return false;
+            }
+            expected = found->second;
+        }
+
+        const auto &header = bitmap->header_;
+        // Reject altered geometry and metadata before reading or hashing pixel bytes.
+        if (bitmap->uid_ != expected.uid || bitmap->uid_ != epoc::bitwise_bitmap_uid
+            || header.size_pixels.x <= 0 || header.size_pixels.y <= 0
+            || static_cast<std::uint32_t>(header.size_pixels.x) != expected.width
+            || static_cast<std::uint32_t>(header.size_pixels.y) != expected.height
+            || bitmap->byte_width_ != expected.byte_width || header.bitmap_size != expected.bitmap_size
+            || header.header_len != expected.header_len || header.bit_per_pixels != expected.bit_per_pixel
+            || header.color != expected.color || bitmap->compression_type() != expected.compression) {
+            return false;
+        }
+
+        texture_resource_bitmap_fingerprint current;
+        if (!make_texture_resource_fingerprint(this, bitmap, current) || !expected.matches(current)) {
+            return false;
+        }
+
+        // The bitmap could have been unregistered/re-registered while hashing.
+        const std::lock_guard<std::mutex> guard(texture_resource_origins_mutex_);
+        const auto found = texture_resource_origins_.find(bitmap);
+        return found != texture_resource_origins_.end() && found->second.matches(expected);
+    }
+
     bool fbs_server::free_bitmap(fbsbitmap *bmp) {
         if (!bmp->bitmap_ || bmp->count > 0) {
             return false;
@@ -1081,6 +1214,7 @@ namespace eka2l1 {
 
         // See create_bitmap(): the chunk allocators are shared with worker threads.
         const std::lock_guard<std::recursive_mutex> guard(allocator_lock_);
+        forget_texture_resource_bitmap(bmp->bitmap_);
 
         bool no_failure = true;
 
@@ -1624,83 +1758,123 @@ namespace eka2l1 {
         }
 
         bool convert_to_rgba8888(fbs_server *serv, common::ro_stream &source, common::wo_stream &dest, loader::sbm_header &header, std::int32_t byte_width, const bitmap_file_compression comp, const bool make_standard_mask) {
+            constexpr std::size_t max_export_bytes = 256ull * 1024ull * 1024ull;
+            if (header.size_pixels.x <= 0 || header.size_pixels.y <= 0
+                || header.size_pixels.x > 8192 || header.size_pixels.y > 8192
+                || static_cast<std::size_t>(header.size_pixels.x) * header.size_pixels.y > max_export_bytes / 4) {
+                return false;
+            }
+
             if (byte_width == -1) {
                 byte_width = get_byte_width(header.size_pixels.x, header.bit_per_pixels);
+            }
+            if (byte_width <= 0 || static_cast<std::size_t>(byte_width) > max_export_bytes
+                / static_cast<std::size_t>(header.size_pixels.y)) {
+                return false;
             }
 
             std::vector<std::uint8_t> decomp_data;
             common::ro_stream *current_to_look = &source;
-
             std::unique_ptr<common::ro_buf_stream> decomp_data_source_stream;
 
             if (comp != bitmap_file_no_compression) {
-                decomp_data.resize(byte_width * header.size_pixels.y);
+                if (header.bitmap_size < header.header_len
+                    || header.bitmap_size - header.header_len > max_export_bytes) {
+                    return false;
+                }
 
-                if (header.bitmap_size - header.header_len > common::MB(4)) {
-                    common::wo_buf_stream decomp_dest_stream(decomp_data.data(), decomp_data.size());
+                // 32U RLE is encoded as packed RGB triplets, not 32-bit pixels.
+                const bool three_byte_rle = comp == bitmap_file_thirty_two_u_bit_rle_compression
+                    && header.bit_per_pixels == 32 && header.color == color_bitmap;
+                if (comp == bitmap_file_thirty_two_u_bit_rle_compression && !three_byte_rle) {
+                    return false;
+                }
+                if (three_byte_rle) {
+                    byte_width = header.size_pixels.x * 3;
+                }
 
-                    switch (comp) {
-                    case bitmap_file_byte_rle_compression:
-                        decompress_rle<8>(reinterpret_cast<common::ro_stream *>(&source),
-                            reinterpret_cast<common::wo_stream *>(&decomp_dest_stream));
-                        break;
+                const std::size_t decoded_size = static_cast<std::size_t>(byte_width) * header.size_pixels.y;
+                const std::size_t source_size = header.bitmap_size - header.header_len;
+                std::vector<std::uint8_t> source_data(source_size);
+                if (source.read(source_data.data(), source_data.size()) != source_data.size()) {
+                    return false;
+                }
+                decomp_data.resize(decoded_size);
 
-                    case bitmap_file_twelve_bit_rle_compression:
-                        decompress_rle<12>(reinterpret_cast<common::ro_stream *>(&source),
-                            reinterpret_cast<common::wo_stream *>(&decomp_dest_stream));
-                        break;
-
-                    case bitmap_file_sixteen_bit_rle_compression:
-                        decompress_rle<16>(reinterpret_cast<common::ro_stream *>(&source),
-                            reinterpret_cast<common::wo_stream *>(&decomp_dest_stream));
-                        break;
-
-                    case bitmap_file_twenty_four_bit_rle_compression:
-                    case bitmap_file_thirty_two_u_bit_rle_compression:
-                        decompress_rle<24>(reinterpret_cast<common::ro_stream *>(&source),
-                            reinterpret_cast<common::wo_stream *>(&decomp_dest_stream));
-                        break;
-
-                    case bitmap_file_thirty_two_a_bit_rle_compression:
-                        decompress_rle<32>(reinterpret_cast<common::ro_stream *>(&source),
-                            reinterpret_cast<common::wo_stream *>(&decomp_dest_stream));
-
-                    default:
-                        LOG_ERROR(SERVICE_FBS, "Unsupported compression type {}", header.compression);
-                        return false;
+                const auto decode_byte_rle = [](const std::vector<std::uint8_t> &data,
+                                                  const std::size_t unit_size,
+                                                  std::vector<std::uint8_t> &decoded) {
+                    std::size_t input = 0;
+                    std::size_t output = 0;
+                    while (input < data.size()) {
+                        const std::int8_t control = static_cast<std::int8_t>(data[input++]);
+                        const std::size_t count = control >= 0
+                            ? static_cast<std::size_t>(control) + 1
+                            : static_cast<std::size_t>(-static_cast<int>(control));
+                        const std::size_t packet_bytes = count * unit_size;
+                        const std::size_t source_bytes = control >= 0 ? unit_size : packet_bytes;
+                        if (source_bytes > data.size() - input || output > decoded.size()
+                            || packet_bytes > decoded.size() - output) {
+                            return false;
+                        }
+                        if (control >= 0) {
+                            const auto *value = data.data() + input;
+                            for (std::size_t i = 0; i < count; ++i) {
+                                std::memcpy(decoded.data() + output + i * unit_size, value, unit_size);
+                            }
+                        } else {
+                            std::memcpy(decoded.data() + output, data.data() + input, packet_bytes);
+                        }
+                        input += source_bytes;
+                        output += packet_bytes;
                     }
-                } else {
-                    std::vector<std::uint8_t> source_data(header.bitmap_size - header.header_len);
-                    source.read(source_data.data(), source_data.size());
+                    return output == decoded.size();
+                };
 
-                    std::size_t final_size = decomp_data.size();
+                switch (comp) {
+                case bitmap_file_byte_rle_compression:
+                    if (!decode_byte_rle(source_data, 1, decomp_data)) return false;
+                    break;
 
-                    switch (comp) {
-                    case bitmap_file_byte_rle_compression:
-                        decompress_rle_fast_route<8>(source_data.data(), source_data.size(), decomp_data.data(), final_size);
-                        break;
-
-                    case bitmap_file_twelve_bit_rle_compression:
-                        decompress_rle_fast_route<12>(source_data.data(), source_data.size(), decomp_data.data(), final_size);
-                        break;
-
-                    case bitmap_file_sixteen_bit_rle_compression:
-                        decompress_rle_fast_route<16>(source_data.data(), source_data.size(), decomp_data.data(), final_size);
-                        break;
-
-                    case bitmap_file_twenty_four_bit_rle_compression:
-                    case bitmap_file_thirty_two_u_bit_rle_compression:
-                        decompress_rle_fast_route<24>(source_data.data(), source_data.size(), decomp_data.data(), final_size);
-                        break;
-
-                    case bitmap_file_thirty_two_a_bit_rle_compression:
-                        decompress_rle_fast_route<32>(source_data.data(), source_data.size(), decomp_data.data(), final_size);
-                        break;
-
-                    default:
-                        LOG_ERROR(SERVICE_FBS, "Unsupported compression type {}", header.compression);
-                        return false;
+                case bitmap_file_twelve_bit_rle_compression: {
+                    if ((source_data.size() & 1) || (decoded_size & 1)) return false;
+                    std::size_t input = 0;
+                    std::size_t output = 0;
+                    while (input < source_data.size()) {
+                        std::uint16_t command = 0;
+                        std::memcpy(&command, source_data.data() + input, sizeof(command));
+                        input += sizeof(command);
+                        const std::size_t count = ((command >> 12) & 0x0F) + 1;
+                        if (count > (decoded_size - output) / sizeof(std::uint16_t)) return false;
+                        const std::uint16_t value = command & 0x0FFF;
+                        for (std::size_t i = 0; i < count; ++i) {
+                            std::memcpy(decomp_data.data() + output, &value, sizeof(value));
+                            output += sizeof(value);
+                        }
                     }
+                    if (output != decoded_size) return false;
+                    break;
+                }
+
+                case bitmap_file_sixteen_bit_rle_compression:
+                    if (!decode_byte_rle(source_data, 2, decomp_data)) return false;
+                    break;
+
+                case bitmap_file_twenty_four_bit_rle_compression:
+                    if (!decode_byte_rle(source_data, 3, decomp_data)) return false;
+                    break;
+
+                case bitmap_file_thirty_two_a_bit_rle_compression:
+                    if (!decode_byte_rle(source_data, 4, decomp_data)) return false;
+                    break;
+
+                case bitmap_file_thirty_two_u_bit_rle_compression:
+                    if (!decode_byte_rle(source_data, 3, decomp_data)) return false;
+                    break;
+
+                default:
+                    LOG_ERROR(SERVICE_FBS, "Unsupported compression type {}", header.compression);
+                    return false;
                 }
 
                 decomp_data_source_stream = std::make_unique<common::ro_buf_stream>(decomp_data.data(), decomp_data.size());
@@ -1709,9 +1883,18 @@ namespace eka2l1 {
 
             current_to_look->seek(0, common::seek_where::beg);
             epoc::display_mode dpm = get_display_mode_from_bpp(header.bit_per_pixels, header.color);
+            if (header.bit_per_pixels == 32) {
+                if (header.color == color_bitmap) {
+                    dpm = epoc::display_mode::color16mu;
+                } else if (header.color == color_bitmap_with_alpha_pm) {
+                    dpm = epoc::display_mode::color16map;
+                } else {
+                    dpm = epoc::display_mode::color16ma;
+                }
+            }
 
-            // Unused top byte. Just make it rgb24 then!
-            if ((comp == bitmap_file_thirty_two_u_bit_rle_compression) && (dpm == epoc::display_mode::color16ma)) {
+            // Unused top byte. The 32U RLE codec stores three bytes per pixel.
+            if ((comp == bitmap_file_thirty_two_u_bit_rle_compression) && (dpm == epoc::display_mode::color16mu)) {
                 dpm = epoc::display_mode::color16m;
                 byte_width = header.size_pixels.x * 3;
             }
@@ -1820,7 +2003,7 @@ namespace eka2l1 {
 
                     for (std::size_t x = 0; x < header.size_pixels.x; x++) {
                         std::uint8_t base[4];
-                        if (current_to_look->read(base, 4) != 3) {
+                        if (current_to_look->read(base, 4) != 4) {
                             return false;
                         }
 
@@ -1833,6 +2016,50 @@ namespace eka2l1 {
 
                 break;
             }
+
+            case epoc::display_mode::color16map: {
+                for (std::size_t y = 0; y < header.size_pixels.y; y++) {
+                    current_to_look->seek(y * byte_width, common::seek_where::beg);
+
+                    for (std::size_t x = 0; x < header.size_pixels.x; x++) {
+                        std::uint8_t base[4];
+                        if (current_to_look->read(base, 4) != 4) {
+                            return false;
+                        }
+
+                        const std::uint8_t alpha = base[3];
+                        for (int channel = 2; channel >= 0; channel--) {
+                            const unsigned straight = alpha
+                                ? (unsigned(base[channel]) * 255 + alpha / 2) / alpha : 0;
+                            const std::uint8_t value = static_cast<std::uint8_t>(std::min(straight, 255u));
+                            dest.write(&value, 1);
+                        }
+                        dest.write(&alpha, 1);
+                    }
+                }
+
+                break;
+            }
+
+            case epoc::display_mode::gray16:
+                for (std::size_t y = 0; y < header.size_pixels.y; y++) {
+                    current_to_look->seek(y * byte_width, common::seek_where::beg);
+                    std::uint8_t packed = 0;
+
+                    for (std::size_t x = 0; x < header.size_pixels.x; x++) {
+                        if ((x % 2 == 0) && (current_to_look->read(&packed, 1) != 1)) {
+                            return false;
+                        }
+                        const std::uint8_t level = static_cast<std::uint8_t>(((packed >> ((x % 2) * 4)) & 0x0F) * 17);
+                        const std::uint8_t alpha = make_standard_mask ? (level == 255 ? 255 : 0) : 255;
+                        dest.write(&level, 1);
+                        dest.write(&level, 1);
+                        dest.write(&level, 1);
+                        dest.write(&alpha, 1);
+                    }
+                }
+
+                break;
 
             case epoc::display_mode::gray4:
                 for (std::size_t y = 0; y < header.size_pixels.y; y++) {
