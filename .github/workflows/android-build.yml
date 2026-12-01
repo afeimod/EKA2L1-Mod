@@ -52,6 +52,7 @@ jobs:
       # Build debug APK
       - name: Build debug APK
         run: |
+          set -o pipefail
           cd src/emu/android
           chmod +x gradlew
           for attempt in 1 2 3; do
@@ -60,7 +61,7 @@ jobs:
               rm -f "$log"
               exit 0
             else
-              status=${PIPESTATUS[0]}
+              status=$?
             fi
             if ! grep -Eqi 'status code 429|Too Many Requests' "$log" || [ "$attempt" -eq 3 ]; then
               rm -f "$log"
@@ -78,6 +79,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: eka2l1-debug-apk
+          if-no-files-found: error
           path: src/emu/android/app/build/outputs/apk/debug/app-debug.apk
           retention-days: 7
 
@@ -108,6 +110,7 @@ jobs:
       # Build release APK
       - name: Build release APK
         run: |
+          set -o pipefail
           cd src/emu/android
           chmod +x gradlew
           for attempt in 1 2 3; do
@@ -116,7 +119,7 @@ jobs:
               rm -f "$log"
               exit 0
             else
-              status=${PIPESTATUS[0]}
+              status=$?
             fi
             if ! grep -Eqi 'status code 429|Too Many Requests' "$log" || [ "$attempt" -eq 3 ]; then
               rm -f "$log"
@@ -133,6 +136,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: eka2l1-release-apk
+          if-no-files-found: error
           path: src/emu/android/app/build/outputs/apk/release/app-release-unsigned.apk
           retention-days: 30
 
@@ -163,6 +167,7 @@ jobs:
       # Build release APK
       - name: Build release APK
         run: |
+          set -o pipefail
           cd src/emu/android
           chmod +x gradlew
           for attempt in 1 2 3; do
@@ -171,7 +176,7 @@ jobs:
               rm -f "$log"
               exit 0
             else
-              status=${PIPESTATUS[0]}
+              status=$?
             fi
             if ! grep -Eqi 'status code 429|Too Many Requests' "$log" || [ "$attempt" -eq 3 ]; then
               rm -f "$log"
@@ -199,6 +204,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: eka2l1-signed-apk
+          if-no-files-found: error
           path: src/emu/android/app/build/outputs/apk/release/*.apk
           retention-days: 90
 
