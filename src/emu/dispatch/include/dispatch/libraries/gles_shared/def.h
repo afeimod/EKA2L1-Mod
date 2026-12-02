@@ -146,6 +146,9 @@ namespace eka2l1::dispatch {
             float scale;
             // Original guest pixels survive HD replacement so subimage uploads can be rehashed.
             std::shared_ptr<drivers::texture_pack_image> source;
+            // Bit per texel for null-allocated images being populated by tiled subimages.
+            std::shared_ptr<std::vector<std::uint8_t>> source_coverage;
+            bool source_pending = false;
             bool pack_replaced = false;
             std::uint32_t source_format = 0;
             drivers::texture_format native_internal_format = drivers::texture_format::rgba;

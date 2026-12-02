@@ -125,9 +125,8 @@ public class Image2D extends Object3D {
 		final int width = cgfxImage.getWidth();
 		final int height = cgfxImage.getHeight();
 		int[] argbArr = new int[width * height];
-		final byte[] byteArr = new byte[width * height * getBytesPerPixel(finalFormat)];
-
 		cgfxImage.getRGB(argbArr, 0, width, 0, 0, width, height);
+		final byte[] byteArr = new byte[width * height * getBytesPerPixel(finalFormat)];
 
 		int index = 0;
 		switch (format) {
@@ -184,7 +183,9 @@ public class Image2D extends Object3D {
 				new M3gRunnable() {
 					@Override
 					void doRun() {
-						tempHandle = createHandle(finalFormat, width, height, byteArr);
+						Platform.heuristicGC();
+						tempHandle = _ctorSizePixels(Interface.getHandle(), finalFormat,
+								width, height, byteArr);
 					}
 				});
 		return tempHandle;
@@ -209,6 +210,7 @@ public class Image2D extends Object3D {
 
 
 	private static long createHandle(int format, int width, int height, byte[] image) {
+		javax.microedition.lcdui.TextureResources.exportImage2DPixels(format, width, height, image);
 		Platform.heuristicGC();
 		return _ctorSizePixels(Interface.getHandle(),
 				format,
@@ -220,6 +222,8 @@ public class Image2D extends Object3D {
 									int width, int height,
 									byte[] image,
 									byte[] palette) {
+		javax.microedition.lcdui.TextureResources.exportImage2DPalettePixels(
+					format, width, height, image, palette);
 		Platform.heuristicGC();
 		return _ctorSizePixelsPalette(Interface.getHandle(),
 				format,

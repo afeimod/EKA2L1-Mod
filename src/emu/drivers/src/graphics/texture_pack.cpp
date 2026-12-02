@@ -238,6 +238,16 @@ namespace eka2l1::drivers {
         }
     }
 
+    std::uint64_t texture_pack_hash(std::string_view source, int mip_level, int width,
+        int height, const std::uint8_t *rgba, std::size_t byte_count) {
+        if (mip_level < 0 || width <= 0 || height <= 0 || !rgba
+            || width > std::numeric_limits<int>::max() / 4
+            || byte_count != static_cast<std::uint64_t>(width) * height * 4ull) {
+            return 0;
+        }
+        return stable_hash(source, mip_level, width, height, rgba, byte_count);
+    }
+
     std::string texture_pack_filename(std::string_view source, int mip_level, int width,
         int height, std::uint64_t stable_hash_value) {
         char hash_buffer[17]{};

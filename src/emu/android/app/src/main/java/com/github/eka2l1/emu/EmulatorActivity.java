@@ -62,6 +62,7 @@ import com.github.eka2l1.applist.AppLaunchInfo;
 import com.github.eka2l1.config.ConfigActivity;
 import com.github.eka2l1.config.ProfileModel;
 import com.github.eka2l1.config.ProfilesManager;
+import com.github.eka2l1.config.TextureExtraction;
 import com.github.eka2l1.emu.overlay.FixedKeyboard;
 import com.github.eka2l1.phone.PhoneModel;
 import com.github.eka2l1.phone.PhoneKeyMapActivity;
@@ -102,6 +103,10 @@ public class EmulatorActivity extends AppCompatActivity {
     private OverlayView overlayView;
     private long uid;
     private boolean launched;
+    private boolean textureScanReady;
+    private TextureExtraction.Task launchTextureExtraction;
+    private AlertDialog textureScanDialog;
+    private final Runnable launchAfterTextureScan = this::pollTextureExtractionBeforeLaunch;
     private boolean closingSession;
     private boolean resettingSession;
     private boolean surfaceAttached;
@@ -314,9 +319,101 @@ public class EmulatorActivity extends AppCompatActivity {
         if (phoneShell != null) phoneShell.releaseKeys();
         if (inputCallbacks != null) inputCallbacks.releaseKeys();
         closingSession = true;
+        stopLaunchTextureExtraction();
         Emulator.closeInputDialog();
         if (surfaceView != null) surfaceView.setVisibility(View.INVISIBLE);
         if (!surfaceAttached) resetClosedSession();
+    }
+
+    /** Scan installed resources before launching the selected guest application. */
+    private void requestAppLaunch() {
+        if (closingSession || launched || isFinishing() || isDestroyed()) return;
+        if (!textureScanReady && launchTextureExtraction == null) {
+            AppDataStore settings = AppDataStore.getAppStore(
+                    Long.toHexString(uid).toUpperCase(java.util.Locale.ROOT));
+            if (settings.getBoolean("texture-dump", false)) {
+                String root = settings.getString("texture-pack-path", "").trim();
+                if (root.isEmpty()) root = Emulator.getDefaultTexturePackPath();
+                launchTextureExtraction = TextureExtraction.getInstance().start(uid, root,
+                        Emulator.getCurrentDevice());
+                textureScanDialog = new com.github.eka2l1.phone.PhoneDialogs.SupportBuilder(this)
+                        .setTitle(R.string.pref_texture_scan_before_launch)
+                        .setMessage(R.string.pref_texture_scan_running)
+                        .setNegativeButton(R.string.pref_texture_scan_skip, null)
+                        .setOnCancelListener(dialog -> closeSession())
+                        .create();
+                textureScanDialog.setOnShowListener(dialog ->
+                        textureScanDialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener(button -> {
+                            launchTextureExtraction.cancel();
+                            button.setEnabled(false);
+                            textureScanDialog.setMessage(getString(R.string.pref_texture_scan_cancelling));
+                        }));
+                textureScanDialog.show();
+            } else {
+                // Off by default: no task, resource walk, or progress window.
+                textureScanReady = true;
+            }
+        }
+        if (textureScanReady) {
+            if (surfaceAttached) {
+                launched = true;
+                Emulator.launchApp((int) uid);
+            }
+        } else {
+            surfaceView.removeCallbacks(launchAfterTextureScan);
+            surfaceView.post(launchAfterTextureScan);
+        }
+    }
+
+    private void pollTextureExtractionBeforeLaunch() {
+        if (closingSession || isFinishing() || isDestroyed()) return;
+        if (launchTextureExtraction != null && !launchTextureExtraction.isFinished()) {
+            surfaceView.postDelayed(launchAfterTextureScan, 250);
+            return;
+        }
+        textureScanReady = true;
+        if (textureScanDialog != null) {
+            textureScanDialog.dismiss();
+            textureScanDialog = null;
+        }
+        if (launchTextureExtraction != null) {
+            long[] result = launchTextureExtraction.getResult();
+            boolean validResult = result != null && result.length == Emulator.TEXTURE_SCAN_RESULT_LENGTH;
+            int status = validResult ? (int) result[Emulator.TEXTURE_SCAN_STATUS]
+                    : Emulator.TEXTURE_SCAN_STATUS_ERROR;
+            if (launchTextureExtraction.getFailure() != null
+                    || (!validResult && !launchTextureExtraction.isCancellationRequested())
+                    || (validResult && status != Emulator.TEXTURE_SCAN_STATUS_OK
+                    && status != Emulator.TEXTURE_SCAN_STATUS_CANCELLED)) {
+                int message = status == Emulator.TEXTURE_SCAN_STATUS_NO_PACKAGE
+                        ? R.string.pref_texture_scan_no_package
+                        : status == Emulator.TEXTURE_SCAN_STATUS_NO_RECOGNIZED_FILES
+                        ? R.string.pref_texture_scan_no_images
+                        : status == Emulator.TEXTURE_SCAN_STATUS_BUDGET_EXHAUSTED
+                        ? R.string.pref_texture_scan_limited
+                        : status == Emulator.TEXTURE_SCAN_STATUS_UNSUPPORTED_RESOURCES
+                        ? R.string.pref_texture_scan_unsupported : R.string.pref_texture_scan_failed;
+                Toast.makeText(this, message, Toast.LENGTH_LONG).show();
+            }
+        }
+        requestAppLaunch();
+    }
+
+    private void stopLaunchTextureExtraction() {
+        if (surfaceView != null) surfaceView.removeCallbacks(launchAfterTextureScan);
+        if (launchTextureExtraction != null && !launchTextureExtraction.isFinished()) {
+            launchTextureExtraction.cancel();
+        }
+        if (textureScanDialog != null) {
+            textureScanDialog.dismiss();
+            textureScanDialog = null;
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        stopLaunchTextureExtraction();
+        super.onDestroy();
     }
 
     private void resetClosedSession() {
@@ -603,10 +700,7 @@ public class EmulatorActivity extends AppCompatActivity {
 
             Emulator.surfaceChanged(holder.getSurface(), width, height);
             surfaceAttached = true;
-            if (!launched) {
-                Emulator.launchApp((int) uid);
-                launched = true;
-            }
+            requestAppLaunch();
         }
 
         @Override

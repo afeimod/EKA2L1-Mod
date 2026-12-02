@@ -23,6 +23,76 @@ namespace eka2l1::dispatch {
         constexpr std::size_t source_budget = 64 * 1024 * 1024;
         std::atomic<std::size_t> source_bytes{0};
 
+        bool cube_face_target(std::uint32_t target) {
+            return target >= GL_TEXTURE_CUBE_MAP_POSITIVE_X_EMU
+                && target <= GL_TEXTURE_CUBE_MAP_NEGATIVE_Z_EMU;
+        }
+
+        const char *texture_source_name(std::uint32_t target) {
+            switch (target) {
+            case GL_TEXTURE_CUBE_MAP_POSITIVE_X_EMU: return "gles_cube_px";
+            case GL_TEXTURE_CUBE_MAP_NEGATIVE_X_EMU: return "gles_cube_nx";
+            case GL_TEXTURE_CUBE_MAP_POSITIVE_Y_EMU: return "gles_cube_py";
+            case GL_TEXTURE_CUBE_MAP_NEGATIVE_Y_EMU: return "gles_cube_ny";
+            case GL_TEXTURE_CUBE_MAP_POSITIVE_Z_EMU: return "gles_cube_pz";
+            case GL_TEXTURE_CUBE_MAP_NEGATIVE_Z_EMU: return "gles_cube_nz";
+            default: return "gles";
+            }
+        }
+
+        std::shared_ptr<std::vector<std::uint8_t>> retain_source_coverage(int width, int height) {
+            if (width <= 0 || height <= 0) return {};
+            const std::size_t pixels = static_cast<std::size_t>(width) * height;
+            const std::size_t bytes = pixels / 8 + ((pixels % 8) != 0);
+            if (!bytes || bytes > source_budget) return {};
+            const auto previous = source_bytes.fetch_add(bytes);
+            if (previous > source_budget - bytes) {
+                source_bytes.fetch_sub(bytes);
+                return {};
+            }
+            try {
+                auto *storage = new std::vector<std::uint8_t>(bytes, 0);
+                return std::shared_ptr<std::vector<std::uint8_t>>(storage, [bytes](auto *ptr) {
+                    delete ptr;
+                    source_bytes.fetch_sub(bytes);
+                });
+            } catch (...) {
+                source_bytes.fetch_sub(bytes);
+                return {};
+            }
+        }
+
+        bool mark_source_coverage(std::vector<std::uint8_t> &coverage, int image_width,
+            int image_height, int x, int y, int width, int height) {
+            if (image_width <= 0 || image_height <= 0 || x < 0 || y < 0 || width <= 0 || height <= 0
+                || x > image_width || y > image_height || width > image_width - x
+                || height > image_height - y) return false;
+            for (int row = 0; row < height; ++row) {
+                const std::size_t first = static_cast<std::size_t>(y + row) * image_width + x;
+                for (int col = 0; col < width; ++col) {
+                    const std::size_t pixel = first + col;
+                    coverage[pixel / 8] |= static_cast<std::uint8_t>(1u << (pixel & 7));
+                }
+            }
+            const std::size_t pixels = static_cast<std::size_t>(image_width) * image_height;
+            for (std::size_t pixel = 0; pixel < pixels; ++pixel) {
+                if (!(coverage[pixel / 8] & (1u << (pixel & 7)))) return false;
+            }
+            return true;
+        }
+
+        bool texture_binding_target(std::uint32_t target, std::uint32_t &binding_target) {
+            if (cube_face_target(target)) {
+                binding_target = GL_TEXTURE_CUBE_MAP_EMU;
+                return true;
+            }
+            if (target == GL_TEXTURE_2D_EMU) {
+                binding_target = target;
+                return true;
+            }
+            return false;
+        }
+
         bool pack_options(eka2l1::system *sys, std::uint32_t &uid, drivers::texture_pack_options &options) {
             auto *kern = sys->get_kernel_system();
             auto *process = kern->crr_process();
@@ -159,34 +229,49 @@ namespace eka2l1::dispatch {
     bool gles_driver_texture::capture_texture_pack(eka2l1::system *sys, std::uint32_t target, std::int32_t level,
         std::uint32_t format, std::uint32_t type, const void *pixels, std::size_t bytes,
         std::uint32_t alignment, bool subimage, int x, int y, int width, int height) {
-        if (target != GL_TEXTURE_2D_EMU || texture_type_ != GLES_DRIVER_TEXTURE_TYPE_2D || render_target_) return false;
+        const bool cube_face = cube_face_target(target);
+        if (render_target_ || (target != GL_TEXTURE_2D_EMU && !cube_face)
+            || (target == GL_TEXTURE_2D_EMU && texture_type_ != GLES_DRIVER_TEXTURE_TYPE_2D)
+            || (cube_face && texture_type_ != GLES_DRIVER_TEXTURE_TYPE_CUBE)) return false;
         const auto found = images_.find({target, level});
         if (found == images_.end() || found->second.size.x <= 0 || found->second.size.y <= 0) return false;
         auto &image = found->second;
         const auto base = images_.find({target, 0});
-        const bool protected_mip = level > 0 && base != images_.end() && base->second.pack_replaced;
+        const bool protected_mip = !cube_face && level > 0
+            && base != images_.end() && base->second.pack_replaced;
         std::uint32_t uid = 0;
         drivers::texture_pack_options options;
         const bool enabled = pack_options(sys, uid, options);
+        if (cube_face) options.replace = false; // Keep six-face filtering and mip sampling native.
         if (protected_mip && (!enabled || !options.replace)) {
             restore_texture_pack_images();
             return false;
         }
         if (!enabled && !image.source && !protected_mip) return false;
+        if (enabled && !options.dump && !options.replace && !protected_mip) return false;
         try {
             if (!subimage) {
+                x = y = 0;
                 width = image.size.x;
                 height = image.size.y;
             }
             const bool complete_write = !subimage || (x == 0 && y == 0
                 && width == image.size.x && height == image.size.y);
-            if (subimage && !image.source && !complete_write) {
-                // Generated/uncaptured mip content is known only to GL. Never invent its other pixels.
-                if (protected_mip) restore_texture_pack_images();
+            if (!pixels) {
+                if (subimage) return false;
+                if (enabled && (options.dump || options.replace)) {
+                    if (image.pack_replaced) restore_texture_pack_images(false);
+                    image.source.reset();
+                    image.source_coverage.reset();
+                    image.source_pending = true;
+                    image.source_format = format;
+                }
+                if (protected_mip || image.pack_replaced) restore_texture_pack_images();
                 return false;
             }
-            if (!pixels) {
-                if (protected_mip || image.pack_replaced) restore_texture_pack_images();
+            if (subimage && !image.source && !complete_write && !image.source_pending) {
+                // Do not infer pixels from generated or otherwise uncaptured GL content.
+                if (protected_mip) restore_texture_pack_images();
                 return false;
             }
             std::vector<std::uint8_t> rgba;
@@ -194,56 +279,56 @@ namespace eka2l1::dispatch {
                 if (image.pack_replaced || protected_mip) restore_texture_pack_images();
                 return false;
             }
-            if (enabled && options.dump && !options.replace && !protected_mip) {
-                // If replacement was enabled earlier, restore the native guest backing
-                // before this upload falls through to the ordinary GL path, but keep
-                // source snapshots so a partial update can still export the full image.
-                if (image.pack_replaced) restore_texture_pack_images(false);
-                if (complete_write) {
-                    namespace_.texture_packs_.process(uid, options, "gles", level,
-                        image.size.x, image.size.y, rgba.data());
-                    if (!image.source) image.source = retain_source(image.size.x, image.size.y);
-                    if (image.source) {
-                        image.source->rgba.swap(rgba);
-                        image.source_format = format;
-                    }
-                } else if (image.source) {
-                    if (patch_texture_rgba(image.source->rgba, image.size.x, image.size.y,
-                            x, y, width, height, rgba)) {
-                        namespace_.texture_packs_.process(uid, options, "gles", level,
-                            image.size.x, image.size.y, image.source->rgba.data());
-                    } else {
-                        image.source.reset();
-                    }
-                }
-                return false;
-            }
-            // Dump complete uploads before retaining CPU pixels. A replacement that
-            // shares the export option is still available if the bounded cache is full.
-            if (complete_write && enabled && options.dump) {
-                namespace_.texture_packs_.process(uid, options, "gles", level,
-                    image.size.x, image.size.y, rgba.data());
-            }
-            if (!image.source) image.source = retain_source(image.size.x, image.size.y);
-            if (!image.source) {
-                if (protected_mip || image.pack_replaced) restore_texture_pack_images();
-                return false;
-            }
+            if (image.pack_replaced && !options.replace && !cube_face) restore_texture_pack_images(false);
             if (complete_write) {
+                if (!image.source) image.source = retain_source(image.size.x, image.size.y);
+                if (!image.source) return false;
                 image.source->rgba.swap(rgba);
                 image.source_format = format;
-            } else if (!patch_texture_rgba(image.source->rgba, image.size.x, image.size.y, x, y, width, height, rgba)) {
-                restore_texture_pack_images();
-                return false;
+                image.source_coverage.reset();
+                image.source_pending = false;
+            } else {
+                if (!image.source) image.source = retain_source(image.size.x, image.size.y);
+                if (!image.source) return false;
+                if (image.source_pending && !image.source_coverage)
+                    image.source_coverage = retain_source_coverage(image.size.x, image.size.y);
+                if (image.source_pending && !image.source_coverage) {
+                    image.source.reset();
+                    return false;
+                }
+                if (!patch_texture_rgba(image.source->rgba, image.size.x, image.size.y,
+                        x, y, width, height, rgba)) {
+                    image.source.reset();
+                    image.source_coverage.reset();
+                    image.source_pending = false;
+                    if (protected_mip || image.pack_replaced) restore_texture_pack_images();
+                    return false;
+                }
+                if (image.source_coverage) {
+                    const bool covered = mark_source_coverage(*image.source_coverage,
+                        image.size.x, image.size.y, x, y, width, height);
+                    if (!covered) return false;
+                    image.source_coverage.reset();
+                    image.source_pending = false;
+                }
+            }
+            const char *source_name = texture_source_name(target);
+            if (enabled && options.dump) {
+                namespace_.texture_packs_.process(uid, options, source_name, level,
+                    image.size.x, image.size.y, image.source->rgba.data());
             }
             if (protected_mip) {
-                if (enabled) namespace_.texture_packs_.process(uid, options, "gles", level,
+                namespace_.texture_packs_.process(uid, options, source_name, level,
                     image.size.x, image.size.y, image.source->rgba.data());
                 return true;
             }
             if (subimage) set_mipmap_generated(false);
-            const bool handled = upload_texture_pack_image(sys, target, level, image);
-            if (!enabled) image.source.reset();
+            const bool handled = cube_face ? false : upload_texture_pack_image(sys, target, level, image);
+            if (!enabled) {
+                image.source.reset();
+                image.source_coverage.reset();
+                image.source_pending = false;
+            }
             return handled;
         } catch (const std::exception &error) {
             LOG_WARN(HLE_DISPATCHER, "Texture pack upload skipped: {}", error.what());
@@ -295,6 +380,8 @@ namespace eka2l1::dispatch {
             image.pack_replaced = false;
             if (discard_sources) {
                 image.source.reset();
+                image.source_coverage.reset();
+                image.source_pending = false;
                 image.native_compressed.reset();
             }
         }
@@ -305,9 +392,13 @@ namespace eka2l1::dispatch {
         std::size_t bytes, int x, int y, int width, int height) {
         constexpr std::uint32_t etc1 = GL_ETC1_RGB8_OES_EMU;
         const auto found = images_.find({target, level});
-        if (target != GL_TEXTURE_2D_EMU || format != etc1 || !pixels || found == images_.end()) return false;
+        const bool cube_face = cube_face_target(target);
+        if ((target != GL_TEXTURE_2D_EMU && !cube_face)
+            || (cube_face && texture_type_ != GLES_DRIVER_TEXTURE_TYPE_CUBE)
+            || (target == GL_TEXTURE_2D_EMU && texture_type_ != GLES_DRIVER_TEXTURE_TYPE_2D)
+            || format != etc1 || !pixels || found == images_.end()) return false;
         const auto base = images_.find({target, 0});
-        const bool protected_mip = level > 0 && base != images_.end() && base->second.pack_replaced;
+        const bool protected_mip = !cube_face && level > 0 && base != images_.end() && base->second.pack_replaced;
         std::uint32_t uid = 0;
         drivers::texture_pack_options options;
         const bool enabled = pack_options(sys, uid, options);
@@ -349,8 +440,9 @@ namespace eka2l1::dispatch {
 
     bool gles_driver_texture::capture_compressed_texture_pack(eka2l1::system *sys, std::uint32_t target,
         std::int32_t level, std::uint32_t format, const void *pixels, std::size_t bytes) {
+        const bool cube_face = cube_face_target(target);
         const auto base = images_.find({target, 0});
-        const bool protected_mip = target == GL_TEXTURE_2D_EMU && level > 0
+        const bool protected_mip = !cube_face && level > 0
             && base != images_.end() && base->second.pack_replaced;
         const auto failed = [&]() {
             if (protected_mip) restore_texture_pack_images();
@@ -359,8 +451,11 @@ namespace eka2l1::dispatch {
 
         std::uint32_t uid = 0;
         drivers::texture_pack_options options;
-        if (!pixels || target != GL_TEXTURE_2D_EMU || render_target_) return failed();
+        if (!pixels || render_target_ || (target != GL_TEXTURE_2D_EMU && !cube_face)
+            || (cube_face && texture_type_ != GLES_DRIVER_TEXTURE_TYPE_CUBE)
+            || (target == GL_TEXTURE_2D_EMU && texture_type_ != GLES_DRIVER_TEXTURE_TYPE_2D)) return failed();
         const bool enabled = pack_options(sys, uid, options);
+        if (cube_face) options.replace = false;
         if (!enabled && !protected_mip) return false;
         if (protected_mip && (!enabled || !options.replace)) {
             restore_texture_pack_images();
@@ -427,7 +522,9 @@ namespace eka2l1::dispatch {
                 PVRTDecompressPVRTC(pixels, two_bit ? 1 : 0, width, height, 0, rgba.data());
                 if (rgb) for (std::size_t i = 3; i < rgba.size(); i += 4) rgba[i] = 255;
             }
-            found->second.native_compressed = retain_compressed_source(pixels, bytes);
+            const bool needs_compressed_restore = protected_mip || (level == 0 && !cube_face && options.replace);
+            found->second.native_compressed = needs_compressed_restore
+                ? retain_compressed_source(pixels, bytes) : nullptr;
             // A protected mip must be restorable before capture can suppress its
             // guest upload. Base replacement separately checks retained native
             // compressed backing; dump-only capture does not need to keep it.

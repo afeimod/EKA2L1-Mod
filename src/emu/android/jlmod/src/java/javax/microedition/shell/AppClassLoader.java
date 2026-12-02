@@ -211,6 +211,15 @@ public class AppClassLoader extends DexClassLoader {
 
 	public static StaticResources snapshotStaticResources() { return staticResources; }
 
+	/** Creates a source snapshot for a configured game without changing the active MIDlet loader. */
+	public static StaticResources resourcesForGame(File appDir) {
+		if (appDir == null || !appDir.isDirectory()) return null;
+		File archive = new File(appDir, Config.MIDLET_RES_FILE);
+		if (archive.isFile()) return StaticResources.forArchive(archive);
+		File directory = new File(appDir, Config.MIDLET_RES_DIR);
+		return directory.isDirectory() ? StaticResources.forDirectory(directory) : null;
+	}
+
 	/** Reads a resource only from one snapshot of the active MIDlet's archive/directory. */
 	public static byte[] getStaticResourceBytes(String resName, int maxBytes) throws IOException {
 		StaticResources source = staticResources;

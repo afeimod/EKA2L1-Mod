@@ -918,6 +918,48 @@ public class Emulator {
 
     public static native String[] getLanguageIds();
 
+    /**
+     * Fixed result schema for extractInstalledTextures(int,String,AtomicBoolean).
+     * Slot 0 is one of TEXTURE_SCAN_STATUS_* status values; slots 1..16 are the
+     * boolean/counter fields documented below. Booleans are encoded as 0/1.
+     * [1] application_resolved, [2] files_planned, [3] files_considered,
+     * [4] files_read, [5] read_errors, [6] unrecognized_files, [7] candidates,
+     * [8] images_found (successful decode), [9] outputs_verified,
+     * [10] write_errors, [11] images_skipped, [12] input_bytes,
+     * [13] rgba_bytes, [14] budget_exhausted, [15] cancelled,
+     * [16] unsupported_files (recognized resources not supported by the decoder).
+     */
+    public static final int TEXTURE_SCAN_STATUS_OK = 0;
+    public static final int TEXTURE_SCAN_STATUS_NO_APP = 1;
+    public static final int TEXTURE_SCAN_STATUS_NO_PACKAGE = 2;
+    public static final int TEXTURE_SCAN_STATUS_NO_RECOGNIZED_FILES = 3;
+    public static final int TEXTURE_SCAN_STATUS_CANCELLED = 4;
+    public static final int TEXTURE_SCAN_STATUS_BUDGET_EXHAUSTED = 5;
+    public static final int TEXTURE_SCAN_STATUS_ERROR = 6;
+    public static final int TEXTURE_SCAN_STATUS_INVALID_ARGS = 7;
+    public static final int TEXTURE_SCAN_STATUS_UNSUPPORTED_RESOURCES = 8;
+    public static final int TEXTURE_SCAN_RESULT_LENGTH = 17;
+    public static final int TEXTURE_SCAN_STATUS = 0;
+    public static final int TEXTURE_SCAN_APPLICATION_RESOLVED = 1;
+    public static final int TEXTURE_SCAN_FILES_PLANNED = 2;
+    public static final int TEXTURE_SCAN_FILES_CONSIDERED = 3;
+    public static final int TEXTURE_SCAN_FILES_READ = 4;
+    public static final int TEXTURE_SCAN_READ_ERRORS = 5;
+    public static final int TEXTURE_SCAN_UNRECOGNIZED_FILES = 6;
+    public static final int TEXTURE_SCAN_CANDIDATES = 7;
+    public static final int TEXTURE_SCAN_IMAGES_FOUND = 8;
+    public static final int TEXTURE_SCAN_OUTPUTS_VERIFIED = 9;
+    public static final int TEXTURE_SCAN_WRITE_ERRORS = 10;
+    public static final int TEXTURE_SCAN_IMAGES_SKIPPED = 11;
+    public static final int TEXTURE_SCAN_INPUT_BYTES = 12;
+    public static final int TEXTURE_SCAN_RGBA_BYTES = 13;
+    public static final int TEXTURE_SCAN_BUDGET_EXHAUSTED = 14;
+    public static final int TEXTURE_SCAN_CANCELLED = 15;
+    public static final int TEXTURE_SCAN_UNSUPPORTED_FILES = 16;
+
+    public static native long[] extractInstalledTextures(int uid, String root,
+                                                          java.util.concurrent.atomic.AtomicBoolean cancelled);
+
     public static native String[] getLanguageNames();
 
     public static native void setScreenParams(int backgroundColor, int scaleRatio, int scaleType, int gravity, String bgImgPath, float bgImgOpacity, boolean bgImgKeepAspect);

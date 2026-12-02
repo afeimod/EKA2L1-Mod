@@ -4,11 +4,17 @@
  */
 #pragma once
 
+#include <common/path_types.h>
+#include <services/fbs/palette.h>
+
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace eka2l1 {
     class fbs_server;
@@ -44,10 +50,13 @@ namespace eka2l1 {
 
     struct texture_resource_scan_limits {
         std::size_t max_bitmaps = 4096;
+        std::size_t max_files = 4096;
         std::uint64_t max_input_bytes = 256ull * 1024 * 1024;
+        std::uint64_t max_file_input_bytes = 32ull * 1024 * 1024;
         std::uint64_t max_rgba_bytes = 512ull * 1024 * 1024;
         std::uint64_t max_bitmap_input_bytes = 64ull * 1024 * 1024;
         std::uint64_t max_bitmap_rgba_bytes = 64ull * 1024 * 1024;
+        std::size_t max_candidates_per_file = 128;
     };
 
     struct texture_resource_scan_result {
@@ -56,7 +65,10 @@ namespace eka2l1 {
         std::size_t skipped = 0;
         std::uint64_t input_bytes = 0;
         std::uint64_t rgba_bytes = 0;
+        std::size_t outputs_verified = 0;
+        std::size_t write_errors = 0;
         bool budget_exhausted = false;
+        bool cancelled = false;
     };
 
     /**
@@ -74,5 +86,67 @@ namespace eka2l1 {
         common::ro_stream &resource_stream, std::uint64_t mbm_base_offset,
         const loader::mbm_file &requested_file, std::uint32_t uid,
         const drivers::texture_pack_options &options, drivers::texture_pack_manager &packs,
-        const texture_resource_scan_limits &limits = {});
-}
+        const texture_resource_scan_limits &limits = {},
+        const epoc::palette_256 *palette_override = nullptr,
+        const std::function<bool()> &cancelled = {});
+
+    /** Pure-value execution plan created while emulator state is protected. */
+    struct texture_resource_offline_scan_plan {
+        std::uint32_t app_uid = 0;
+        bool application_resolved = false;
+        bool package_resolved = false;
+        bool registry_path_fallback = false;
+        bool directory_fallback = false;
+        std::vector<guest_path> files;
+        std::optional<epoc::palette_256> palette_256;
+    };
+
+    /** Copies all request inputs; no server, stream, or emulator pointer is retained. */
+    texture_resource_offline_scan_plan make_texture_resource_offline_scan_plan(
+        std::uint32_t app_uid, bool application_resolved, std::vector<guest_path> files,
+        const epoc::palette_256 *palette_256 = nullptr,
+        bool package_resolved = false, bool registry_path_fallback = false,
+        bool directory_fallback = false);
+
+    using texture_resource_offline_read_file = std::function<bool(const guest_path &path,
+        std::size_t max_bytes, std::vector<std::uint8_t> &out)>;
+    using texture_resource_cancel_check = std::function<bool()>;
+
+    struct texture_resource_offline_scan_result {
+        bool application_resolved = false;
+        bool package_resolved = false;
+        bool registry_path_fallback = false;
+        bool directory_fallback = false;
+        std::size_t files_planned = 0;
+        std::size_t files_considered = 0;
+        std::size_t files_read = 0;
+        std::size_t read_errors = 0;
+        std::size_t unrecognized_files = 0;
+        std::size_t unsupported_files = 0;
+        std::size_t candidates = 0;
+        std::size_t images_found = 0;
+        std::size_t outputs_verified = 0;
+        std::size_t images_skipped = 0;
+        std::size_t write_errors = 0;
+        std::uint64_t input_bytes = 0;
+        std::uint64_t rgba_bytes = 0;
+        bool budget_exhausted = false;
+        bool cancelled = false;
+    };
+
+    /**
+     * Execute a copied plan synchronously. The reader may briefly acquire the
+     * emulator state lock to copy one bounded file, but must return before decode
+     * or output starts. Only the callback owns access to the live VFS. No guest
+     * pointers/streams survive the callback. The cancellation callback may poll a
+     * JNI AtomicBoolean on its worker thread and is checked at file/candidate/mip
+     * boundaries. Inert unless options.dump is explicitly enabled.
+     */
+    texture_resource_offline_scan_result scan_offline_texture_resource_files(
+        const texture_resource_offline_scan_plan &plan,
+        const texture_resource_offline_read_file &read_file,
+        const drivers::texture_pack_options &options,
+        const texture_resource_scan_limits &limits = {},
+        const texture_resource_cancel_check &cancelled = {});
+
+} // namespace eka2l1

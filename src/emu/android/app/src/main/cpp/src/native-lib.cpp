@@ -21,6 +21,13 @@
 #include <jni.h>
 #include <string>
 #include <filesystem>
+#include <vector>
+#include <array>
+#include <algorithm>
+#include <cstdint>
+#include <utility>
+#include <limits>
+#include <optional>
 
 #include <android/state.h>
 #include <android/input_dialog.h>
@@ -34,7 +41,9 @@
 #include <drivers/camera/camera_collection.h>
 #include <drivers/camera/backend/android/camera_collection_android.h>
 #include <drivers/graphics/graphics.h>
+#include <drivers/graphics/texture_pack.h>
 #include <drivers/location/backend/android/location_android.h>
+#include <services/fbs/texture_resources.h>
 
 #include <common/android/jniutils.h>
 
@@ -65,6 +74,62 @@ static bool close_session() {
     // be able to drain that work even though the Android surface is detached.
     eka2l1::android::prepare_control_reset(*state);
     return state->symsys->reset();
+}
+
+enum class texture_scan_status : std::int64_t {
+    ok = 0,
+    no_app = 1,
+    no_package = 2,
+    no_recognized_files = 3,
+    cancelled = 4,
+    budget_exhausted = 5,
+    error = 6,
+    invalid_args = 7,
+    unsupported_resources = 8
+};
+
+static void clear_jni_exception(JNIEnv *env) {
+    if (env && env->ExceptionCheck()) {
+        env->ExceptionClear();
+    }
+}
+
+static bool read_atomic_cancelled(JNIEnv *env, jobject cancelled, jmethodID get_method,
+    bool &jni_error) {
+    if (jni_error) {
+        return true;
+    }
+    if (!cancelled || !get_method) {
+        return false;
+    }
+    const jboolean result = env->CallBooleanMethod(cancelled, get_method);
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        jni_error = true;
+        return true;
+    }
+    return result == JNI_TRUE;
+}
+
+static jlongArray make_texture_scan_result(JNIEnv *env, const std::array<std::int64_t, 17> &values) {
+    jlongArray result = env->NewLongArray(static_cast<jsize>(values.size()));
+    if (!result || env->ExceptionCheck()) {
+        clear_jni_exception(env);
+        return nullptr;
+    }
+    env->SetLongArrayRegion(result, 0, static_cast<jsize>(values.size()), values.data());
+    if (env->ExceptionCheck()) {
+        clear_jni_exception(env);
+        env->DeleteLocalRef(result);
+        return nullptr;
+    }
+    return result;
+}
+
+static std::array<std::int64_t, 17> empty_texture_scan_result(texture_scan_status status) {
+    std::array<std::int64_t, 17> result{};
+    result[0] = static_cast<std::int64_t>(status);
+    return result;
 }
 
 static void debug_java_call(const char *method, const char *signature, jlong uid = 0) {
@@ -165,6 +230,269 @@ Java_com_github_eka2l1_emu_Emulator_getApps(
     for (jsize i = 0; i < info.size(); ++i)
         env->SetObjectArrayElement(japps, i, env->NewStringUTF(info[i].c_str()));
     return japps;
+}
+
+extern "C" JNIEXPORT jlongArray JNICALL
+Java_com_github_eka2l1_emu_Emulator_extractInstalledTextures(
+    JNIEnv *env, jclass, jint uid, jstring root, jobject cancelled) {
+    std::array<std::int64_t, 17> invalid = empty_texture_scan_result(texture_scan_status::invalid_args);
+    if (!env) {
+        return nullptr;
+    }
+    if (uid == 0 || !root || !cancelled || !state) {
+        return make_texture_scan_result(env, invalid);
+    }
+
+    jclass cancelled_class = env->GetObjectClass(cancelled);
+    if (!cancelled_class || env->ExceptionCheck()) {
+        clear_jni_exception(env);
+        return make_texture_scan_result(env, invalid);
+    }
+    jmethodID get_method = env->GetMethodID(cancelled_class, "get", "()Z");
+    if (!get_method || env->ExceptionCheck()) {
+        clear_jni_exception(env);
+        env->DeleteLocalRef(cancelled_class);
+        return make_texture_scan_result(env, invalid);
+    }
+
+    const char *root_chars = env->GetStringUTFChars(root, nullptr);
+    if (!root_chars || env->ExceptionCheck()) {
+        clear_jni_exception(env);
+        env->DeleteLocalRef(cancelled_class);
+        return make_texture_scan_result(env, invalid);
+    }
+    std::string root_path;
+    try {
+        root_path.assign(root_chars);
+    } catch (...) {
+        env->ReleaseStringUTFChars(root, root_chars);
+        env->DeleteLocalRef(cancelled_class);
+        return make_texture_scan_result(env,
+            empty_texture_scan_result(texture_scan_status::error));
+    }
+    env->ReleaseStringUTFChars(root, root_chars);
+    if (root_path.empty()) {
+        env->DeleteLocalRef(cancelled_class);
+        return make_texture_scan_result(env, invalid);
+    }
+
+    bool jni_error = false;
+    if (read_atomic_cancelled(env, cancelled, get_method, jni_error)) {
+        env->DeleteLocalRef(cancelled_class);
+        std::array<std::int64_t, 17> result = empty_texture_scan_result(
+            jni_error ? texture_scan_status::error : texture_scan_status::cancelled);
+        result[15] = jni_error ? 0 : 1;
+        return make_texture_scan_result(env, result);
+    }
+
+    try {
+        eka2l1::android::installed_texture_snapshot snapshot;
+        std::uint64_t generation = 0;
+        std::uint32_t device = 0;
+        {
+            std::lock_guard<std::recursive_mutex> guard(state->debug_mutex);
+            if (!state->symsys || !state->launcher) {
+                env->DeleteLocalRef(cancelled_class);
+                return make_texture_scan_result(env,
+                    empty_texture_scan_result(texture_scan_status::error));
+            }
+            generation = state->session_generation.load();
+            device = state->launcher->get_current_device();
+            snapshot = state->launcher->snapshot_installed_texture_files(static_cast<std::uint32_t>(uid));
+        }
+
+        if (!snapshot.application_found) {
+            env->DeleteLocalRef(cancelled_class);
+            return make_texture_scan_result(env,
+                empty_texture_scan_result(texture_scan_status::no_app));
+        }
+
+        bool session_changed = false;
+        bool cancellation_requested = false;
+        // N-Gage cards may have no SIS package manifest. In that case the
+        // package resolver provides only a trusted single-game scope derived
+        // from this app's APA executable path. Keep enumeration bounded and
+        // confined to those copied roots; never widen to system/apps itself.
+        bool directory_budget_exhausted = false;
+        if (!snapshot.scoped_directories.empty()) {
+            constexpr std::size_t max_fallback_files = 4096;
+            constexpr std::size_t max_fallback_directories = 1024;
+            constexpr std::size_t max_directory_entries = 512;
+            constexpr std::size_t max_fallback_depth = 8;
+            std::vector<std::pair<eka2l1::guest_path, std::size_t>> pending;
+            for (const auto &directory : snapshot.scoped_directories) {
+                pending.emplace_back(directory, 0);
+            }
+            std::size_t visited_directories = 0;
+            while (!pending.empty() && snapshot.files.size() < max_fallback_files
+                   && visited_directories < max_fallback_directories) {
+                if (read_atomic_cancelled(env, cancelled, get_method, jni_error)) {
+                    cancellation_requested = !jni_error;
+                    break;
+                }
+                auto current = std::move(pending.back());
+                pending.pop_back();
+
+                std::lock_guard<std::recursive_mutex> guard(state->debug_mutex);
+                if (!state->symsys || !state->launcher
+                    || state->session_generation.load() != generation
+                    || state->launcher->get_current_device() != device) {
+                    session_changed = true;
+                    break;
+                }
+                eka2l1::io_system *io = state->symsys->get_io_system();
+                if (!io) {
+                    continue;
+                }
+                auto directory = io->open_dir(current.first);
+                if (!directory) {
+                    continue;
+                }
+                ++visited_directories;
+                std::size_t entries = 0;
+                while (entries < max_directory_entries && snapshot.files.size() < max_fallback_files) {
+                    auto entry = directory->get_next_entry();
+                    if (!entry) {
+                        break;
+                    }
+                    ++entries;
+                    if (entry->type == eka2l1::io_component_type::dir) {
+                        if (current.second < max_fallback_depth
+                            && visited_directories + pending.size() < max_fallback_directories) {
+                            pending.emplace_back(entry->full_path, current.second + 1);
+                        } else {
+                            directory_budget_exhausted = true;
+                        }
+                    } else if (entry->type == eka2l1::io_component_type::file) {
+                        snapshot.files.push_back(entry->full_path);
+                    }
+                }
+                if (entries == max_directory_entries || snapshot.files.size() == max_fallback_files) {
+                    directory_budget_exhausted = true;
+                }
+            }
+            if (!pending.empty()) {
+                directory_budget_exhausted = true;
+            }
+            std::sort(snapshot.files.begin(), snapshot.files.end());
+            snapshot.files.erase(std::unique(snapshot.files.begin(), snapshot.files.end()), snapshot.files.end());
+        }
+
+        eka2l1::drivers::texture_pack_options options;
+        options.dump = true;
+        options.replace = false;
+        options.root = root_path;
+
+        auto plan = eka2l1::make_texture_resource_offline_scan_plan(
+            static_cast<std::uint32_t>(uid), snapshot.application_resolved,
+            std::move(snapshot.files), snapshot.palette_256 ? &*snapshot.palette_256 : nullptr,
+            snapshot.package_resolved, snapshot.registry_path_fallback, snapshot.directory_fallback);
+
+        auto cancelled_check = [&]() {
+            if (session_changed) {
+                return true;
+            }
+            if (read_atomic_cancelled(env, cancelled, get_method, jni_error)) {
+                cancellation_requested = !jni_error;
+                return true;
+            }
+            std::lock_guard<std::recursive_mutex> guard(state->debug_mutex);
+            if (!state->symsys || !state->launcher
+                || state->session_generation.load() != generation
+                || state->launcher->get_current_device() != device) {
+                session_changed = true;
+                return true;
+            }
+            return false;
+        };
+
+        auto read_file = [&](const eka2l1::guest_path &path, std::size_t max_bytes,
+                             std::vector<std::uint8_t> &out) {
+            out.clear();
+            if (cancelled_check() || max_bytes == 0) {
+                return false;
+            }
+            std::lock_guard<std::recursive_mutex> guard(state->debug_mutex);
+            if (!state->symsys || !state->launcher
+                || state->session_generation.load() != generation
+                || state->launcher->get_current_device() != device) {
+                session_changed = true;
+                return false;
+            }
+            eka2l1::io_system *io = state->symsys->get_io_system();
+            if (!io) {
+                return false;
+            }
+            eka2l1::symfile file = io->open_file(path, READ_MODE | BIN_MODE);
+            if (!file || !file->valid()) {
+                return false;
+            }
+            const std::uint64_t size = file->size();
+            if (size > max_bytes || size > std::numeric_limits<std::uint32_t>::max()) {
+                return false;
+            }
+            out.resize(static_cast<std::size_t>(size));
+            if (size != 0 && file->read_file(out.data(), 1, static_cast<std::uint32_t>(size)) != size) {
+                out.clear();
+                return false;
+            }
+            return true;
+        };
+
+        auto scan = eka2l1::scan_offline_texture_resource_files(
+            plan, read_file, options, {}, cancelled_check);
+        // Validate once more after the last decode/write, which runs outside the state lock.
+        cancelled_check();
+        scan.budget_exhausted = scan.budget_exhausted || directory_budget_exhausted;
+        scan.cancelled = cancellation_requested;
+
+        std::array<std::int64_t, 17> result{};
+        result[1] = scan.application_resolved ? 1 : 0;
+        result[2] = static_cast<std::int64_t>(scan.files_planned);
+        result[3] = static_cast<std::int64_t>(scan.files_considered);
+        result[4] = static_cast<std::int64_t>(scan.files_read);
+        result[5] = static_cast<std::int64_t>(scan.read_errors);
+        result[6] = static_cast<std::int64_t>(scan.unrecognized_files);
+        result[7] = static_cast<std::int64_t>(scan.candidates);
+        result[8] = static_cast<std::int64_t>(scan.images_found);
+        result[9] = static_cast<std::int64_t>(scan.outputs_verified);
+        result[10] = static_cast<std::int64_t>(scan.write_errors);
+        result[11] = static_cast<std::int64_t>(scan.images_skipped);
+        result[12] = static_cast<std::int64_t>(scan.input_bytes);
+        result[13] = static_cast<std::int64_t>(scan.rgba_bytes);
+        result[14] = scan.budget_exhausted ? 1 : 0;
+        result[15] = scan.cancelled ? 1 : 0;
+        result[16] = static_cast<std::int64_t>(scan.unsupported_files);
+
+        texture_scan_status status = texture_scan_status::ok;
+        if (jni_error || session_changed) {
+            status = texture_scan_status::error;
+        } else if (scan.cancelled) {
+            status = texture_scan_status::cancelled;
+        } else if (scan.budget_exhausted) {
+            status = texture_scan_status::budget_exhausted;
+        } else if (scan.write_errors != 0 || scan.outputs_verified < scan.images_found
+                   || scan.read_errors != 0) {
+            status = texture_scan_status::error;
+        } else if (!scan.package_resolved && scan.files_planned == 0) {
+            status = texture_scan_status::no_package;
+        } else if (scan.unsupported_files != 0) {
+            status = texture_scan_status::unsupported_resources;
+        } else if (scan.images_found == 0 && scan.files_read != 0
+                   && scan.unrecognized_files == scan.files_read && scan.candidates == 0) {
+            status = texture_scan_status::no_recognized_files;
+        } else if (scan.images_found == 0 && scan.files_planned != 0) {
+            status = texture_scan_status::error;
+        }
+        result[0] = static_cast<std::int64_t>(status);
+        env->DeleteLocalRef(cancelled_class);
+        return make_texture_scan_result(env, result);
+    } catch (...) {
+        clear_jni_exception(env);
+        env->DeleteLocalRef(cancelled_class);
+        return make_texture_scan_result(env,
+            empty_texture_scan_result(texture_scan_status::error));
+    }
 }
 
 static void redraw_screens_immediately() {

@@ -22,6 +22,7 @@
 #include <common/uid.h>
 #include <loader/mbm.h>
 #include <mem/ptr.h>
+#include <services/fbs/palette.h>
 #include <services/window/common.h>
 
 namespace eka2l1 {
@@ -160,9 +161,13 @@ namespace eka2l1::epoc {
 
     bool save_bwbmp_to_file(const std::string &destination, bitwise_bitmap *bitmap, const char *base);
 
-    bool convert_to_rgba8888(fbs_server *serv, common::ro_stream &source, common::wo_stream &dest, loader::sbm_header &header, std::int32_t byte_width, const bitmap_file_compression comp, const bool make_standard_mask = false);
+    bool convert_to_rgba8888(fbs_server *serv, common::ro_stream &source, common::wo_stream &dest,
+        loader::sbm_header &header, std::int32_t byte_width, const bitmap_file_compression comp,
+        const bool make_standard_mask = false, const epoc::palette_256 *palette_override = nullptr);
     bool convert_to_rgba8888(fbs_server *serv, bitwise_bitmap *bmp, common::wo_stream &dest, const bool make_standard_mask = false);
-    bool convert_to_rgba8888(fbs_server *serv, loader::mbm_file &file, const std::size_t index, common::wo_stream &dest, const bool make_standard_mask = false);
+    bool convert_to_rgba8888(fbs_server *serv, loader::mbm_file &file, const std::size_t index,
+        common::wo_stream &dest, const bool make_standard_mask = false,
+        const epoc::palette_256 *palette_override = nullptr);
     bitmap_color get_bitmap_color_from_display_mode(const display_mode mode);
 
     enum class icon_mask_composition {

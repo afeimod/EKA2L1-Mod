@@ -490,3 +490,270 @@ TEST_CASE("FBS scan does no work when dumping is disabled or UID is missing", "[
     options.dump = true;
     CHECK(export_texture_resource_table(nullptr, stream, 0, requested, 0, options, packs).visited == 0);
 }
+
+TEST_CASE("Offline texture scan is inert when disabled or unresolved", "[graphics][texture_resources][offline]") {
+    const auto encoded = encoded_resource_fixture(0, 143);
+    auto plan = make_texture_resource_offline_scan_plan(0xCAFE, true,
+        {guest_path::from_utf16(u"e:\\game\\data.png")}, nullptr, true);
+    std::size_t reads = 0;
+    const auto reader = [&](const guest_path &, std::size_t, std::vector<std::uint8_t> &out) {
+        ++reads;
+        out = encoded;
+        return true;
+    };
+    drivers::texture_pack_options options;
+    auto result = scan_offline_texture_resource_files(plan, reader, options);
+    CHECK(reads == 0);
+    CHECK(result.files_planned == 1);
+    CHECK(result.files_read == 0);
+
+    options.dump = true;
+    plan.application_resolved = false;
+    result = scan_offline_texture_resource_files(plan, reader, options);
+    CHECK(reads == 0);
+    CHECK(result.images_found == 0);
+}
+
+TEST_CASE("Offline texture scan decodes PNGs and verifies complete output files", "[graphics][texture_resources][offline]") {
+    const auto encoded = encoded_resource_fixture(0, 143);
+    const std::uint8_t rgba[]{143, 25, 200, 255};
+    auto options = dump_options("offline_texture_png_fixture");
+    const auto plan = make_texture_resource_offline_scan_plan(0xCAFE, true,
+        {guest_path::from_utf16(u"e:\\games\\game\\resource.bin")}, nullptr, true);
+    const auto reader = [&](const guest_path &, const std::size_t max_bytes, std::vector<std::uint8_t> &out) {
+        if (encoded.size() > max_bytes) return false;
+        out = encoded;
+        return true;
+    };
+    const auto result = scan_offline_texture_resource_files(plan, reader, options);
+    CHECK(result.package_resolved);
+    CHECK(result.files_considered == 1);
+    CHECK(result.files_read == 1);
+    CHECK(result.input_bytes == encoded.size());
+    CHECK(result.candidates == 1);
+    CHECK(result.images_found == 1);
+    CHECK(result.outputs_verified == 1);
+    CHECK(result.write_errors == 0);
+    const auto output_name = drivers::texture_pack_filename("file", 0, 1, 1,
+        drivers::texture_pack_hash("file", 0, 1, 1, rgba, sizeof(rgba)));
+    const auto output_path = host_path(options.root) / "0000CAFE" / "dump" / output_name;
+    CHECK(common::get_file_type(output_path) == common::FILE_REGULAR);
+    common::delete_folder(host_path(options.root));
+}
+
+TEST_CASE("Offline texture scan does not count same-name directories or truncated PNGs", "[graphics][texture_resources][offline]") {
+    const auto encoded = encoded_resource_fixture(0, 143);
+    const std::uint8_t rgba[]{143, 25, 200, 255};
+    auto options = dump_options("offline_texture_bad_output_fixture");
+    const auto plan = make_texture_resource_offline_scan_plan(0xCAFE, true,
+        {guest_path::from_utf16(u"e:\\games\\game\\data.png")});
+    const auto reader = [&](const guest_path &, const std::size_t max_bytes, std::vector<std::uint8_t> &out) {
+        if (encoded.size() > max_bytes) return false;
+        out = encoded;
+        return true;
+    };
+    const auto output_name = drivers::texture_pack_filename("file", 0, 1, 1,
+        drivers::texture_pack_hash("file", 0, 1, 1, rgba, sizeof(rgba)));
+    const auto output_path = host_path(options.root) / "0000CAFE" / "dump" / output_name;
+
+    SECTION("same-name directory") {
+        common::create_directories(output_path);
+        REQUIRE(common::is_dir(output_path));
+        const auto result = scan_offline_texture_resource_files(plan, reader, options);
+        CHECK(result.images_found == 1);
+        CHECK(result.outputs_verified == 0);
+        CHECK(result.write_errors == 1);
+    }
+    SECTION("truncated existing PNG") {
+        common::create_directories(output_path.parent());
+        REQUIRE(common::is_dir(output_path.parent()));
+        std::ofstream truncated(output_path.c_str(), std::ios::binary);
+        REQUIRE(truncated);
+        truncated.write(reinterpret_cast<const char *>(encoded.data()),
+            static_cast<std::streamsize>(encoded.size() - 12));
+        truncated.close();
+        const auto result = scan_offline_texture_resource_files(plan, reader, options);
+        CHECK(result.images_found == 1);
+        CHECK(result.outputs_verified == 0);
+        CHECK(result.write_errors == 1);
+    }
+    common::delete_folder(host_path(options.root));
+}
+
+TEST_CASE("Offline texture scan reports output failures for an invalid root", "[graphics][texture_resources][offline]") {
+    const auto encoded = encoded_resource_fixture(0, 143);
+    auto options = dump_options("offline_texture_invalid_root_fixture");
+    {
+        std::ofstream blocker(options.root, std::ios::binary);
+        REQUIRE(blocker);
+        blocker.put('x');
+    }
+    const auto plan = make_texture_resource_offline_scan_plan(0xCAFE, true,
+        {guest_path::from_utf16(u"e:\\games\\game\\data.png")});
+    const auto reader = [&](const guest_path &, const std::size_t max_bytes, std::vector<std::uint8_t> &out) {
+        if (encoded.size() > max_bytes) return false;
+        out = encoded;
+        return true;
+    };
+    const auto result = scan_offline_texture_resource_files(plan, reader, options);
+    CHECK(result.images_found == 1);
+    CHECK(result.outputs_verified == 0);
+    CHECK(result.write_errors == 1);
+    common::remove(host_path(options.root));
+}
+
+TEST_CASE("Offline texture scan stops on cancellation and bounded plans", "[graphics][texture_resources][offline]") {
+    const auto encoded = encoded_resource_fixture(0, 143);
+    auto options = dump_options("offline_texture_limits_fixture");
+    options.dump = true;
+    const auto plan = make_texture_resource_offline_scan_plan(0xCAFE, true,
+        {guest_path::from_utf16(u"e:\\games\\game\\one.png"),
+         guest_path::from_utf16(u"e:\\games\\game\\two.png")});
+    std::size_t reads = 0;
+    const auto reader = [&](const guest_path &, const std::size_t max_bytes, std::vector<std::uint8_t> &out) {
+        ++reads;
+        if (encoded.size() > max_bytes) return false;
+        out = encoded;
+        return true;
+    };
+    const auto cancelled_result = scan_offline_texture_resource_files(plan, reader, options, {}, [] { return true; });
+    CHECK(cancelled_result.cancelled);
+    CHECK(reads == 0);
+
+    texture_resource_scan_limits limits;
+    limits.max_files = 1;
+    const auto bounded_result = scan_offline_texture_resource_files(plan, reader, options, limits);
+    CHECK(bounded_result.files_read == 1);
+    CHECK(bounded_result.budget_exhausted);
+    CHECK(reads == 1);
+    common::delete_folder(host_path(options.root));
+}
+
+TEST_CASE("Offline texture scan polls cancellation in bounded chunks", "[graphics][texture_resources][offline]") {
+    constexpr std::size_t input_size = 4 * 1024 * 1024;
+    constexpr std::size_t poll_stride = 64 * 1024;
+    const std::vector<std::uint8_t> noise(input_size, 0x5A);
+    auto options = dump_options("offline_texture_cancel_poll_fixture");
+    options.dump = true;
+    const auto plan = make_texture_resource_offline_scan_plan(0xCAFE, true,
+        {guest_path::from_utf16(u"e:\\games\\game\\noise.bin")});
+    const auto reader = [&](const guest_path &, const std::size_t max_bytes, std::vector<std::uint8_t> &out) {
+        if (noise.size() > max_bytes) return false;
+        out = noise;
+        return true;
+    };
+    std::size_t cancellation_checks = 0;
+    const auto result = scan_offline_texture_resource_files(plan, reader, options, {}, [&] {
+        ++cancellation_checks;
+        return false;
+    });
+    CHECK(result.files_read == 1);
+    CHECK(result.unrecognized_files == 1);
+    CHECK(cancellation_checks <= 1 + (input_size + poll_stride - 1) / poll_stride);
+    common::delete_folder(host_path(options.root));
+}
+
+TEST_CASE("Offline texture scan counts unsupported files once per file", "[graphics][texture_resources][offline]") {
+    std::vector<std::uint8_t> malformed_containers;
+    for (int i = 0; i < 128; ++i) malformed_containers.insert(malformed_containers.end(), {'D', 'D', 'S', ' '});
+    auto options = dump_options("offline_texture_unsupported_file_fixture");
+    options.dump = true;
+    const auto plan = make_texture_resource_offline_scan_plan(0xCAFE, true,
+        {guest_path::from_utf16(u"e:\\games\\game\\bad.dds")});
+    const auto reader = [&](const guest_path &, const std::size_t max_bytes, std::vector<std::uint8_t> &out) {
+        if (malformed_containers.size() > max_bytes) return false;
+        out = malformed_containers;
+        return true;
+    };
+    const auto result = scan_offline_texture_resource_files(plan, reader, options);
+    CHECK(result.files_read == 1);
+    CHECK(result.unsupported_files == 1);
+    CHECK(result.images_skipped > 1);
+    common::delete_folder(host_path(options.root));
+}
+
+TEST_CASE("Offline texture scan decodes supported GLES container data", "[graphics][texture_resources][offline]") {
+    std::vector<std::uint8_t> dds;
+    dds.insert(dds.end(), {'D', 'D', 'S', ' '});
+    append_word(dds, 124); // DDS_HEADER size
+    append_word(dds, 0x81007); // caps, height, width, pixel format, linear size
+    append_word(dds, 4); // height
+    append_word(dds, 4); // width
+    append_word(dds, 8); // DXT1 block size
+    append_word(dds, 0); // depth
+    append_word(dds, 0); // mip count
+    for (int i = 0; i < 11; ++i) append_word(dds, 0);
+    append_word(dds, 32); // pixel format size
+    append_word(dds, 4); // FOURCC
+    append_word(dds, 0x31545844); // DXT1
+    append_word(dds, 0);
+    append_word(dds, 0);
+    append_word(dds, 0);
+    append_word(dds, 0);
+    append_word(dds, 0); // alpha bitmask completes the 32-byte pixel format
+    append_word(dds, 0x1000); // caps
+    append_word(dds, 0); // caps2
+    append_word(dds, 0); // caps3
+    append_word(dds, 0); // caps4
+    append_word(dds, 0); // reserved2
+    dds.insert(dds.end(), 8, 0); // one solid black DXT1 block
+    REQUIRE(dds.size() == 136);
+
+    auto options = dump_options("offline_texture_dds_fixture");
+    const auto plan = make_texture_resource_offline_scan_plan(0xCAFE, true,
+        {guest_path::from_utf16(u"e:\\games\\game\\textures\\diffuse.dds")}, nullptr, true);
+    const auto reader = [&](const guest_path &, const std::size_t max_bytes, std::vector<std::uint8_t> &out) {
+        if (dds.size() > max_bytes) return false;
+        out = dds;
+        return true;
+    };
+    const auto result = scan_offline_texture_resource_files(plan, reader, options);
+    CHECK(result.candidates == 1);
+    CHECK(result.images_found == 1);
+    CHECK(result.outputs_verified == 1);
+    std::vector<std::uint8_t> expected(64, 0);
+    for (std::size_t pixel = 0; pixel < 16; ++pixel) expected[pixel * 4 + 3] = 255;
+    const auto output_name = drivers::texture_pack_filename("gles", 0, 4, 4,
+        drivers::texture_pack_hash("gles", 0, 4, 4, expected.data(), expected.size()));
+    const auto output_path = host_path(options.root) / "0000CAFE" / "dump" / output_name;
+    CHECK(common::get_file_type(output_path) == common::FILE_REGULAR);
+    common::delete_folder(host_path(options.root));
+}
+
+TEST_CASE("Offline MBM scan uses its copied EColor256 palette", "[graphics][texture_resources][offline]") {
+    auto bytes = resource_fixture();
+    set_word(bytes, 20 + 24, 8); // EColor256
+    set_word(bytes, 20 + 28, 1);
+    bytes[60] = 5;
+    auto palette = epoc::palette_256{};
+    palette[5] = 0xFF0000FF; // opaque red in EKA's packed RGBA convention
+    auto options = dump_options("offline_texture_palette_fixture");
+    const auto plan = make_texture_resource_offline_scan_plan(0xCAFE, true,
+        {guest_path::from_utf16(u"e:\\games\\game\\resource\\palette.mbm")}, &palette, true);
+    const auto reader = [&](const guest_path &, const std::size_t max_bytes, std::vector<std::uint8_t> &out) {
+        if (bytes.size() > max_bytes) return false;
+        out = bytes;
+        return true;
+    };
+    const auto result = scan_offline_texture_resource_files(plan, reader, options);
+    CHECK(result.images_found == 3);
+    CHECK(result.outputs_verified == 3);
+    const std::uint8_t expected[]{255, 0, 0, 255};
+    const auto filename = drivers::texture_pack_filename("fbs", 0, 1, 1,
+        drivers::texture_pack_hash("fbs", 0, 1, 1, expected, sizeof(expected)));
+    const auto dump_path = host_path(options.root) / "0000CAFE" / "dump" / filename;
+    REQUIRE(common::get_file_type(dump_path) == common::FILE_REGULAR);
+    const auto replacement_dir = host_path(options.root) / "0000CAFE" / "replacements";
+    common::create_directories(replacement_dir);
+    REQUIRE(common::is_dir(replacement_dir));
+    REQUIRE(common::copy_file(dump_path, replacement_dir / filename, true));
+    drivers::texture_pack_options replacement_options;
+    replacement_options.root = options.root;
+    replacement_options.replace = true;
+    drivers::texture_pack_manager replacement_packs;
+    const auto decoded = replacement_packs.process(0xCAFE, replacement_options,
+        "fbs", 0, 1, 1, expected);
+    REQUIRE(decoded);
+    CHECK(decoded->rgba == std::vector<std::uint8_t>(expected, expected + sizeof(expected)));
+    common::delete_folder(host_path(options.root));
+}

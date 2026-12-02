@@ -124,6 +124,7 @@ add_library(drivers
         src/graphics/shader.cpp
         src/graphics/texture.cpp
         src/graphics/texture_pack.cpp
+        src/graphics/texture_container_decode.cpp
         src/graphics/backend/graphics_driver_shared.cpp
         src/sensor/backend/null/sensor_null.cpp
         src/sensor/sensor.cpp

@@ -2175,6 +2175,18 @@ namespace eka2l1::dispatch {
         return 0;
     }
 
+    static bool is_texture_image_target(std::uint32_t target) {
+        return target == GL_TEXTURE_2D_EMU
+            || (target >= GL_TEXTURE_CUBE_MAP_POSITIVE_X_EMU
+                && target <= GL_TEXTURE_CUBE_MAP_NEGATIVE_Z_EMU);
+    }
+
+    static std::uint32_t texture_binding_type_for_image_target(std::uint32_t target) {
+        if (target >= GL_TEXTURE_CUBE_MAP_POSITIVE_X_EMU
+            && target <= GL_TEXTURE_CUBE_MAP_NEGATIVE_Z_EMU) return GL_TEXTURE_CUBE_MAP_EMU;
+        return target;
+    }
+
     static std::uint32_t calculate_possible_upload_size(const eka2l1::vec2 size, const std::uint32_t format, const std::uint32_t data_type,
         const std::uint32_t unpack_alignment) {
         std::uint32_t bytes_per_pixel = 0;
@@ -2222,7 +2234,11 @@ namespace eka2l1::dispatch {
             return;
         }
         
-        std::uint32_t target_match_err = tex->target_matched(target);
+        if (!is_texture_image_target(target)) {
+            controller.push_error(ctx, GL_INVALID_ENUM);
+            return;
+        }
+        std::uint32_t target_match_err = tex->target_matched(texture_binding_type_for_image_target(target));
         if (target_match_err != 0) {
             controller.push_error(ctx, target_match_err);
             return;
@@ -2444,7 +2460,7 @@ namespace eka2l1::dispatch {
             controller.push_error(ctx, GL_INVALID_OPERATION);
             return;
         }
-        const auto target_error = tex->target_matched(target);
+        const auto target_error = tex->target_matched(texture_binding_type_for_image_target(target));
         if (target_error) {
             controller.push_error(ctx, target_error);
             return;
@@ -2534,7 +2550,11 @@ namespace eka2l1::dispatch {
             return;
         }
 
-        std::uint32_t target_match_err = tex->target_matched(target);
+        if (!is_texture_image_target(target)) {
+            controller.push_error(ctx, GL_INVALID_ENUM);
+            return;
+        }
+        std::uint32_t target_match_err = tex->target_matched(texture_binding_type_for_image_target(target));
         if (target_match_err != 0) {
             controller.push_error(ctx, target_match_err);
             return;
@@ -2652,13 +2672,28 @@ namespace eka2l1::dispatch {
             return;
         }
 
-        std::uint32_t target_match_err = tex->target_matched(target);
+        if (!is_texture_image_target(target)) {
+            controller.push_error(ctx, GL_INVALID_ENUM);
+            return;
+        }
+        std::uint32_t target_match_err = tex->target_matched(texture_binding_type_for_image_target(target));
         if (target_match_err != 0) {
             controller.push_error(ctx, target_match_err);
             return;
         }
 
-        if ((xoffset < 0) || (yoffset < 0) || (xoffset + width > tex->size().x) || (yoffset + height > tex->size().y)) {
+        eka2l1::vec2 image_size;
+        std::uint32_t image_format = 0;
+        bool compressed = false;
+        drivers::texture_format native_format;
+        drivers::texture_data_type native_type;
+        if (!tex->get_image_info(target, level, image_size, image_format, compressed,
+                native_format, native_type) || compressed || image_format != format) {
+            controller.push_error(ctx, GL_INVALID_OPERATION);
+            return;
+        }
+        if ((xoffset < 0) || (yoffset < 0) || xoffset > image_size.x || yoffset > image_size.y
+            || width > image_size.x - xoffset || height > image_size.y - yoffset) {
             controller.push_error(ctx, GL_INVALID_VALUE);
             return;
         }

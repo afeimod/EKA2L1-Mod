@@ -50,6 +50,7 @@ public final class TextureImpl {
 			throw new RuntimeException(e);
 		}
 		isMutable = false;
+		exportSourcePixels("mascot-texture-byte-array");
 	}
 
 	public TextureImpl(byte[] b, int offset, int length) throws IOException {
@@ -66,6 +67,7 @@ public final class TextureImpl {
 			throw e;
 		}
 		isMutable = false;
+		exportSourcePixels("mascot-texture-byte-array");
 	}
 
 	public TextureImpl(String name) throws IOException {
@@ -83,6 +85,7 @@ public final class TextureImpl {
 			throw new RuntimeException(e);
 		}
 		isMutable = false;
+		exportSourcePixels("mascot-texture-resource-" + name);
 	}
 
 	public TextureImpl(Image image, int x, int y, int width, int height) {
@@ -102,6 +105,18 @@ public final class TextureImpl {
 			pixels[i] = pixel << 8 | pixel >>> 24;
 		}
 		this.image.getRaster().asIntBuffer().put(pixels);
+		exportSourcePixels("mascot-texture-image-crop");
+	}
+
+	private void exportSourcePixels(String source) {
+		if (!javax.microedition.lcdui.TextureResources.isDumpEnabled()) return;
+		if (image.width <= 0 || image.height <= 0 || image.width > javax.microedition.lcdui.TextureResources.MAX_EDGE
+				|| image.height > javax.microedition.lcdui.TextureResources.MAX_EDGE
+				|| (long) image.width * image.height > javax.microedition.lcdui.TextureResources.MAX_PIXELS) return;
+		int[] packed = new int[image.width * image.height];
+		image.getRaster().asIntBuffer().get(packed);
+		for (int i = 0; i < packed.length; i++) packed[i] = packed[i] >>> 8 | packed[i] << 24;
+		javax.microedition.lcdui.TextureResources.exportArgbPixels(image.width, image.height, packed, source);
 	}
 
 	public void dispose() {

@@ -37,6 +37,50 @@ namespace eka2l1::drivers {
     std::string texture_pack_filename(std::string_view source, int mip_level, int width,
         int height, std::uint64_t stable_hash);
 
+    /** Compute the exact content key used by texture_pack_manager::process(). */
+    std::uint64_t texture_pack_hash(std::string_view source, int mip_level, int width,
+        int height, const std::uint8_t *rgba, std::size_t byte_count);
+
+    enum class texture_container_format : std::uint8_t {
+        unknown,
+        pvr_v2,
+        pvr_v3,
+        ktx1,
+        dds
+    };
+
+    struct texture_container_decode_limits {
+        std::size_t max_input_bytes = 64ull * 1024ull * 1024ull;
+        std::size_t max_output_bytes = 256ull * 1024ull * 1024ull;
+        std::uint32_t max_dimension = 8192;
+        std::uint32_t max_mip_levels = 16;
+        std::size_t max_mip_output_bytes = 64ull * 1024ull * 1024ull;
+    };
+
+    /** One canonical RGBA8 mip decoded from a supported texture container. */
+    struct texture_container_mip {
+        int width = 0;
+        int height = 0;
+        std::vector<std::uint8_t> rgba;
+    };
+
+    /**
+     * Bounded, read-only decoder for common non-encrypted texture containers.
+     * Supports PVR v2/v3 (RGB/RGBA 8-bit and PVRTC1 2/4bpp), KTX1 (RGB/RGBA8,
+     * ETC1 and PVRTC1), and DDS DXT1/3/5 (BC1/2/3), all as 2D mip chains.
+     * KTX2, supercompression, arrays, cube containers, ASTC, and proprietary or
+     * encrypted payloads are intentionally unsupported. Returns false for bad,
+     * unsupported, or over-budget input and never throws.
+     */
+    struct texture_container_image {
+        texture_container_format format = texture_container_format::unknown;
+        std::vector<texture_container_mip> mips;
+    };
+
+    bool decode_texture_container(const std::uint8_t *data, std::size_t size,
+        texture_container_image &result,
+        const texture_container_decode_limits &limits = {});
+
     /**
      * Thread-safe, per-context texture dump/replacement manager.
      *

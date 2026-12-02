@@ -114,6 +114,39 @@ namespace eka2l1::android {
         return info;
     }
 
+    installed_texture_snapshot launcher::snapshot_installed_texture_files(std::uint32_t uid) {
+        installed_texture_snapshot snapshot;
+        if (!alserv) {
+            return snapshot;
+        }
+
+        apa_app_registry *registry = alserv->get_registration(uid);
+        if (!registry) {
+            return snapshot;
+        }
+
+        snapshot.application_found = true;
+        snapshot.registry_executable_path = guest_path(registry->mandatory_info.app_path.to_std_string(nullptr));
+
+        if (sys) {
+            if (manager::packages *packages = sys->get_packages()) {
+                const manager::installed_application_files resolved =
+                    packages->installed_files_for_application(uid, snapshot.registry_executable_path);
+                snapshot.application_resolved = resolved.application_resolved;
+                snapshot.package_resolved = resolved.package_resolved;
+                snapshot.registry_path_fallback = resolved.registry_path_fallback;
+                snapshot.directory_fallback = resolved.directory_fallback;
+                snapshot.files = resolved.files;
+                snapshot.scoped_directories = resolved.scoped_directories;
+            }
+        }
+
+        if (fbsserv) {
+            snapshot.palette_256 = fbsserv->palette_256();
+        }
+        return snapshot;
+    }
+
     static jobject make_new_bitmap(JNIEnv *env, std::uint32_t width, std::uint32_t height) {
         jclass bitmapCls = env->FindClass("android/graphics/Bitmap");
         jmethodID createBitmapFunction = env->GetStaticMethodID(bitmapCls,

@@ -1767,7 +1767,9 @@ namespace eka2l1 {
             return true;
         }
 
-        bool convert_to_rgba8888(fbs_server *serv, common::ro_stream &source, common::wo_stream &dest, loader::sbm_header &header, std::int32_t byte_width, const bitmap_file_compression comp, const bool make_standard_mask) {
+        bool convert_to_rgba8888(fbs_server *serv, common::ro_stream &source, common::wo_stream &dest,
+            loader::sbm_header &header, std::int32_t byte_width, const bitmap_file_compression comp,
+            const bool make_standard_mask, const epoc::palette_256 *palette_override) {
             constexpr std::size_t max_export_bytes = 256ull * 1024ull * 1024ull;
             if (header.size_pixels.x <= 0 || header.size_pixels.y <= 0
                 || header.size_pixels.x > 8192 || header.size_pixels.y > 8192
@@ -1911,7 +1913,8 @@ namespace eka2l1 {
 
             switch (dpm) {
             case epoc::display_mode::color256: {
-                const epoc::palette_256 &palette = serv->palette_256();
+                if (!palette_override && !serv) return false;
+                const epoc::palette_256 &palette = palette_override ? *palette_override : serv->palette_256();
 
                 for (std::size_t y = 0; y < header.size_pixels.y; y++) {
                     current_to_look->seek(y * byte_width, common::seek_where::beg);
@@ -2148,7 +2151,8 @@ namespace eka2l1 {
             return convert_to_rgba8888(serv, buf_stream, dest, bmp->header_, bmp->byte_width_, bmp->compression_type(), make_standard_mask);
         }
 
-        bool convert_to_rgba8888(fbs_server *serv, loader::mbm_file &file, const std::size_t index, common::wo_stream &dest, const bool make_standard_mask) {
+        bool convert_to_rgba8888(fbs_server *serv, loader::mbm_file &file, const std::size_t index,
+            common::wo_stream &dest, const bool make_standard_mask, const epoc::palette_256 *palette_override) {
             std::size_t max_data = 0;
             if (!file.read_single_bitmap_raw(index, nullptr, max_data)) {
                 return false;
@@ -2160,7 +2164,9 @@ namespace eka2l1 {
             }
 
             common::ro_buf_stream buf_stream(data.data(), data.size());
-            return convert_to_rgba8888(serv, buf_stream, dest, file.sbm_headers[index], -1, static_cast<bitmap_file_compression>(file.sbm_headers[index].compression), make_standard_mask);
+            return convert_to_rgba8888(serv, buf_stream, dest, file.sbm_headers[index], -1,
+                static_cast<bitmap_file_compression>(file.sbm_headers[index].compression), make_standard_mask,
+                palette_override);
         }
 
         void apply_icon_mask_alpha(std::uint8_t *icon_rgba, const std::uint8_t *mask_rgba,

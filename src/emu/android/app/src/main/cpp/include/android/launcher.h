@@ -33,10 +33,13 @@
 #include <system/installation/common.h>
 #include <utils/apacmd.h>
 
+#include <services/fbs/palette.h>
+
 #include <string>
 #include <atomic>
 #include <functional>
 #include <mutex>
+#include <optional>
 
 namespace eka2l1 {
     class fbs_server;
@@ -47,6 +50,18 @@ namespace eka2l1 {
 }
 
 namespace eka2l1::android {
+    struct installed_texture_snapshot {
+        bool application_found = false;
+        bool application_resolved = false;
+        bool package_resolved = false;
+        bool registry_path_fallback = false;
+        bool directory_fallback = false;
+        guest_path registry_executable_path;
+        std::vector<guest_path> files;
+        std::vector<guest_path> scoped_directories;
+        std::optional<epoc::palette_256> palette_256;
+    };
+
     class launcher {
         eka2l1::system *sys;
         config::state *conf;
@@ -90,6 +105,7 @@ namespace eka2l1::android {
         void on_system_reset();
 
         std::vector<std::string> get_apps();
+        installed_texture_snapshot snapshot_installed_texture_files(std::uint32_t uid);
         jobject get_app_icon(JNIEnv *env, std::uint32_t uid);
         bool launch_app(std::uint32_t uid, std::function<void(kernel::process *)> exited);
         package::installation_result install_app(const eka2l1::host_path &path);

@@ -67,6 +67,15 @@ namespace eka2l1 {
 
         using object_map_type = std::multimap<uid, package::object>;
 
+        struct installed_application_files {
+            bool application_resolved = false;
+            bool package_resolved = false;
+            bool registry_path_fallback = false;
+            bool directory_fallback = false;
+            std::vector<guest_path> files;
+            std::vector<guest_path> scoped_directories;
+        };
+
         // A package manager, serves for managing packages
         class packages {
             object_map_type objects_;
@@ -143,6 +152,17 @@ namespace eka2l1 {
              * \returns Null when no installed package claims it.
              */
             package::object *package_owning_file(const guest_path &file_path);
+
+            /**
+             * Resolve an application UID (the executable's UID3, not the SIS
+             * package UID) to the files installed by its owning package and
+             * augmentations. Prefer file-description SIDs; when SIS v1 or an old
+             * registry has no SID, use an exact or unambiguous drive+filename
+             * match for the app-registry executable path. The caller must serialize
+             * access with package-registry mutations and receives value paths only.
+             */
+            installed_application_files installed_files_for_application(const uid application_uid,
+                const guest_path &registry_executable_path) const;
 
             bool uninstall_package(package::object &pkg);
             bool remove_registeration(package::object &pkg);

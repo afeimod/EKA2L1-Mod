@@ -18,6 +18,7 @@
  * along with this program. If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include <common/algorithm.h>
 #include <common/path_types.h>
 #include <common/chunkyseri.h>
 #include <common/cvt.h>
@@ -37,6 +38,7 @@
 
 #include <algorithm>
 #include <cwctype>
+#include <unordered_set>
 
 #include <fstream>
 #include <yaml-cpp/yaml.h>
@@ -748,6 +750,144 @@ package::object *packages::package_owning_executable(const uid secure_id) {
             }
 
             return only_match;
+        }
+
+        static bool valid_registered_executable_path(const guest_path &path) {
+            const std::u16string text = path.utf16();
+            if (text.size() < 4 || text[1] != u':' || text.back() == u'\\' || text.back() == u'/'
+                || !package::is_valid_target_path(text)) {
+                return false;
+            }
+            const auto name_start = text.find_last_of(u"\\/");
+            if (name_start == std::u16string::npos || name_start + 1 >= text.size()) return false;
+            const auto name = text.substr(name_start + 1);
+            return name != u"." && name != u"..";
+        }
+
+        static std::optional<guest_path> registered_game_system_apps_scope(const guest_path &executable_path) {
+            const std::u16string original = executable_path.utf16();
+            if (original.size() < 3 || original[1] != u':') return std::nullopt;
+            std::u16string normalized = original;
+            for (auto &ch : normalized) {
+                if (ch == u'/') ch = u'\\';
+                if (ch >= u'A' && ch <= u'Z') ch += u'a' - u'A';
+            }
+            if (normalized.compare(2, 13, u"\\system\\apps\\") != 0) return std::nullopt;
+            constexpr std::size_t app_directory_start = 15;
+            const auto directory_end = normalized.find(u'\\', app_directory_start);
+            if (directory_end == std::u16string::npos || directory_end == app_directory_start
+                || directory_end + 1 >= normalized.size() || normalized.back() == u'\\') {
+                return std::nullopt;
+            }
+            const auto directory_name = normalized.substr(app_directory_start, directory_end - app_directory_start);
+            if (directory_name == u"." || directory_name == u"..") return std::nullopt;
+            std::u16string scope = original.substr(0, directory_end);
+            scope.push_back(u'\\');
+            return guest_path(std::move(scope));
+        }
+
+        installed_application_files packages::installed_files_for_application(const uid application_uid,
+            const guest_path &registry_executable_path) const {
+            installed_application_files result;
+            std::vector<uid> owner_uids;
+            const auto add_owner_uid = [&owner_uids](const uid package_uid) {
+                if (std::find(owner_uids.begin(), owner_uids.end(), package_uid) == owner_uids.end()) {
+                    owner_uids.push_back(package_uid);
+                }
+            };
+
+            // UID3 belongs to the executable; it is not the SIS package UID.
+            // SIS v2 records that secure ID in the executable file description.
+            if (application_uid) {
+                for (const auto &[package_uid, obj] : objects_) {
+                    for (const package::file_description &desc : obj.file_descriptions) {
+                        if (desc.sid == application_uid && describes_installed_file(desc)
+                            && !is_rom_target(desc.target)
+                            && package::is_valid_target_path(desc.target.utf16())) {
+                            add_owner_uid(obj.uid);
+                            break;
+                        }
+                    }
+                }
+            }
+
+            // SIS v1 descriptions commonly carry no SID. Resolve the app registry
+            // executable path first exactly, then by a unique same-drive basename
+            // (e.g. registry system\\programs vs installed sys\\bin).
+            if (owner_uids.empty() && valid_registered_executable_path(registry_executable_path)) {
+                const auto folded_registry_path = common::lowercase_ucs2_string(registry_executable_path.utf16());
+                std::vector<uid> exact_matches;
+                for (const auto &[package_uid, obj] : objects_) {
+                    for (const package::file_description &desc : obj.file_descriptions) {
+                        if (!describes_installed_file(desc) || is_rom_target(desc.target)
+                            || !package::is_valid_target_path(desc.target.utf16())) {
+                            continue;
+                        }
+                        if (common::lowercase_ucs2_string(desc.target.utf16()) == folded_registry_path
+                            && std::find(exact_matches.begin(), exact_matches.end(), obj.uid) == exact_matches.end()) {
+                            exact_matches.push_back(obj.uid);
+                        }
+                    }
+                }
+                if (exact_matches.size() == 1) {
+                    owner_uids = std::move(exact_matches);
+                } else if (exact_matches.empty()) {
+                    const auto registry_name = common::lowercase_ucs2_string(
+                        eka2l1::filename(registry_executable_path).utf16());
+                    std::vector<uid> name_matches;
+                    for (const auto &[package_uid, obj] : objects_) {
+                        for (const package::file_description &desc : obj.file_descriptions) {
+                            if (desc.target.empty() || desc.target.length() < 3
+                                || std::towlower(desc.target[0]) != std::towlower(registry_executable_path[0])
+                                || is_rom_target(desc.target)
+                                || !describes_installed_file(desc)
+                                || !package::is_valid_target_path(desc.target.utf16())) {
+                                continue;
+                            }
+                            if (common::lowercase_ucs2_string(eka2l1::filename(desc.target).utf16()) == registry_name
+                                && std::find(name_matches.begin(), name_matches.end(), obj.uid) == name_matches.end()) {
+                                name_matches.push_back(obj.uid);
+                            }
+                        }
+                    }
+                    if (name_matches.size() == 1) owner_uids = std::move(name_matches);
+                }
+            }
+
+            if (owner_uids.empty()) {
+                // Legacy N-Gage and early S60 installs may have a trustworthy APA
+                // executable registration without SIS ownership. Retain that exact
+                // executable. Only expose one dedicated system\\apps subdirectory
+                // when the registry path proves the app-specific root.
+                if (valid_registered_executable_path(registry_executable_path)
+                    && !is_rom_target(registry_executable_path)) {
+                    result.application_resolved = true;
+                    result.registry_path_fallback = true;
+                    result.files.push_back(registry_executable_path);
+                    if (auto scope = registered_game_system_apps_scope(registry_executable_path)) {
+                        result.directory_fallback = true;
+                        result.scoped_directories.push_back(std::move(*scope));
+                    }
+                }
+                return result;
+            }
+            result.application_resolved = true;
+            result.package_resolved = true;
+
+            std::unordered_set<std::u16string> seen_paths;
+            for (const auto &[package_uid, obj] : objects_) {
+                if (std::find(owner_uids.begin(), owner_uids.end(), obj.uid) == owner_uids.end()) continue;
+                // Entries sharing a package UID include the base package and its
+                // SIS augmentations. Export only installed descriptions.
+                for (const package::file_description &desc : obj.file_descriptions) {
+                    if (!describes_installed_file(desc) || is_rom_target(desc.target)
+                        || !package::is_valid_target_path(desc.target.utf16())) continue;
+                    if (seen_paths.insert(common::lowercase_ucs2_string(desc.target.utf16())).second) {
+                        result.files.push_back(desc.target);
+                    }
+                }
+            }
+            return result;
         }
 
         package::installation_result packages::install_package(const host_path &path, const drive_number drive, progress_changed_callback progress_cb, cancel_requested_callback cancel_cb, const bool silent, const bool as_stub) {

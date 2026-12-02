@@ -1,8 +1,11 @@
 package javax.microedition.lcdui;
 
 import java.io.ByteArrayOutputStream;
+import java.io.ByteArrayInputStream;
+import java.io.DataInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.zip.CRC32;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 
@@ -51,6 +54,47 @@ public final class TextureResourcePolicy {
         int width = bigEndianInt(data, 16), height = bigEndianInt(data, 20);
         if (width <= 0 || height <= 0) throw new IOException("Invalid PNG dimensions");
         return new int[]{width, height};
+    }
+
+    /** Strict PNG structure/CRC validation for reusing generated dumps. */
+    public static boolean isValidPng(byte[] data, int expectedWidth, int expectedHeight,
+            int maxEdge, long maxPixels) {
+        if (data == null || data.length < 45) return false;
+        final byte[] sig = {(byte) 137, 80, 78, 71, 13, 10, 26, 10};
+        for (int i = 0; i < sig.length; i++) if (data[i] != sig[i]) return false;
+        try {
+            DataInputStream in = new DataInputStream(new ByteArrayInputStream(data));
+            in.skipBytes(8);
+            boolean header = false, idat = false, end = false;
+            while (!end) {
+                long n = in.readInt() & 0xffffffffL;
+                if (n > data.length || n > Integer.MAX_VALUE) return false;
+                int length = (int) n;
+                byte[] type = new byte[4]; in.readFully(type);
+                boolean ihdr = type[0] == 'I' && type[1] == 'H' && type[2] == 'D' && type[3] == 'R';
+                boolean dataChunk = type[0] == 'I' && type[1] == 'D' && type[2] == 'A' && type[3] == 'T';
+                boolean iend = type[0] == 'I' && type[1] == 'E' && type[2] == 'N' && type[3] == 'D';
+                CRC32 crc = new CRC32(); crc.update(type, 0, 4);
+                byte[] payload = new byte[length]; in.readFully(payload); crc.update(payload, 0, length);
+                if ((in.readInt() & 0xffffffffL) != crc.getValue()) return false;
+                if (!header) {
+                    if (!ihdr || length != 13) return false;
+                    int w = bigEndianInt(payload, 0), h = bigEndianInt(payload, 4);
+                    int depth = payload[8] & 255, color = payload[9] & 255;
+                    boolean validDepth = color == 0 ? (depth == 1 || depth == 2 || depth == 4 || depth == 8 || depth == 16)
+                            : color == 2 || color == 4 || color == 6 ? (depth == 8 || depth == 16)
+                            : color == 3 ? (depth == 1 || depth == 2 || depth == 4 || depth == 8) : false;
+                    if (w <= 0 || h <= 0 || w > maxEdge || h > maxEdge || (long) w * h > maxPixels
+                            || !validDepth || (color != 0 && color != 2 && color != 3 && color != 4 && color != 6)
+                            || payload[10] != 0 || payload[11] != 0 || (payload[12] != 0 && payload[12] != 1)
+                            || expectedWidth > 0 && (w != expectedWidth || h != expectedHeight)) return false;
+                    header = true;
+                } else if (ihdr) return false;
+                if (dataChunk) idat = true;
+                if (iend) { if (length != 0) return false; end = true; }
+            }
+            return header && idat && in.read() < 0;
+        } catch (IOException e) { return false; }
     }
 
     private static int bigEndianInt(byte[] data, int offset) {

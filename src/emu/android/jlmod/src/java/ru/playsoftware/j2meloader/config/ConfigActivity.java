@@ -108,6 +108,12 @@ public class ConfigActivity extends AppCompatActivity implements View.OnClickLis
 	private boolean needShow;
 	private boolean ekaEmbeddedConfig;
 	private TextureOptions textureOptions;
+	private File textureGameDir;
+	private javax.microedition.lcdui.TextureResources.ScanHandle textureScan;
+	private android.widget.TextView textureScanStatus;
+	private android.widget.Button textureScanButton;
+	private boolean textureSettingsInitialized;
+	private final android.os.Handler textureScanHandler = new android.os.Handler(android.os.Looper.getMainLooper());
 	private Switch textureDumpSwitch;
 	private Switch textureReplaceSwitch;
 	private Switch ekaFilterSwitch;
@@ -311,7 +317,10 @@ public class ConfigActivity extends AppCompatActivity implements View.OnClickLis
 			addEkaPhoneSettings();
 			addEkaFilterSettings();
 		}
-		if (!isProfile) addTextureSettings(new File(path).getName());
+		if (!isProfile) {
+			textureGameDir = new File(path);
+			addTextureSettings(textureGameDir.getName());
+		}
 	}
 
 	/**
@@ -377,7 +386,23 @@ public class ConfigActivity extends AppCompatActivity implements View.OnClickLis
 		textureDumpSwitch.setId(R.id.texture_dump_enabled);
 		textureDumpSwitch.setText("导出游戏内部贴图（PNG）");
 		textureDumpSwitch.setChecked(textureOptions.isDumpEnabled());
+		textureSettingsInitialized = true;
 		card.addView(textureDumpSwitch);
+		textureDumpSwitch.setOnCheckedChangeListener((button, checked) -> {
+			if (!textureSettingsInitialized) return;
+			if (checked) startConfiguredTextureScan();
+			else if (textureScan != null && !textureScan.isDone()) cancelConfiguredTextureScan();
+		});
+		textureScanButton = new android.widget.Button(this);
+		textureScanButton.setText("立即扫描并提取资源");
+		textureScanButton.setOnClickListener(v -> {
+			if (textureScan != null && !textureScan.isDone()) cancelConfiguredTextureScan();
+			else startConfiguredTextureScan();
+		});
+		card.addView(textureScanButton);
+		textureScanStatus = new TextView(this);
+		textureScanStatus.setText("静态扫描默认不运行；可在游戏启动前提取 res.jar 或 res/ 中的图片。");
+		card.addView(textureScanStatus);
 		textureReplaceSwitch = new Switch(this);
 		textureReplaceSwitch.setId(R.id.texture_replace_enabled);
 		textureReplaceSwitch.setText("加载高清纹理包");
@@ -390,6 +415,52 @@ public class ConfigActivity extends AppCompatActivity implements View.OnClickLis
 		paths.setTextIsSelectable(true);
 		card.addView(paths);
 		page.addView(card, ekaEmbeddedConfig ? 1 : 0);
+	}
+
+	private void startConfiguredTextureScan() {
+		if (textureScan != null && !textureScan.isDone()) return;
+		try {
+			textureScan = javax.microedition.lcdui.TextureResources.startPreExtraction(
+					new File(workDir), textureGameDir.getName(), textureGameDir);
+			textureScanButton.setText("取消扫描");
+			textureScanStatus.setText("正在扫描游戏静态资源…");
+			updateConfiguredTextureScan();
+		} catch (IOException e) {
+			textureScanStatus.setText("无法开始扫描：" + e.getMessage());
+			android.widget.Toast.makeText(this, "无法开始纹理扫描：" + e.getMessage(), android.widget.Toast.LENGTH_LONG).show();
+		}
+	}
+
+	private void cancelConfiguredTextureScan() {
+		if (textureScan == null || textureScan.isDone()) return;
+		textureScan.cancel();
+		textureScanButton.setEnabled(false);
+		textureScanStatus.setText("正在取消扫描…");
+	}
+
+	private void updateConfiguredTextureScan() {
+		javax.microedition.lcdui.TextureResources.ScanHandle scan = textureScan;
+		if (scan == null || isFinishing()) return;
+		if (scan.isDone()) {
+			textureScanButton.setEnabled(true);
+			textureScanButton.setText("重新扫描资源");
+			String status = scan.getStatus();
+			String label;
+			if (scan.isCancelled() || "cancelled".equals(status)) label = "已取消";
+			else if ("limited".equals(status)) label = "已达扫描上限";
+			else if ("failed".equals(status)) label = "扫描失败";
+			else if ("partial".equals(status)) label = "扫描部分完成";
+			else label = "扫描完成";
+			textureScanStatus.setText(label
+					+ "：检查 " + scan.getEntries() + " 项，识别图片 " + scan.getImages()
+					+ " 张，写出 " + scan.getExported() + " 张，跳过 " + scan.getSkipped()
+					+ " 项（" + scan.getBytes() + " bytes）");
+			return;
+		}
+		textureScanStatus.setText("扫描中：检查 " + scan.getEntries() + " 项，识别 "
+				+ scan.getImages() + " 张，写出 " + scan.getExported() + " 张（"
+				+ scan.getBytes() + " bytes）");
+		textureScanHandler.postDelayed(this::updateConfiguredTextureScan, 400);
 	}
 
 	private void saveTextureOptions() throws IOException {
@@ -774,6 +845,13 @@ public class ConfigActivity extends AppCompatActivity implements View.OnClickLis
 		} catch (IOException e) {
 			e.printStackTrace();
 		}
+	}
+
+	@Override
+	protected void onDestroy() {
+		textureScanHandler.removeCallbacksAndMessages(null);
+		if (textureScan != null && !textureScan.isDone()) textureScan.cancel();
+		super.onDestroy();
 	}
 
 	@Override

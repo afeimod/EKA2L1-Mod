@@ -30,6 +30,7 @@
 #include <package/manager.h>
 #include <vfs/vfs.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <fstream>
 #include <memory>
@@ -396,6 +397,177 @@ TEST_CASE("package_owning_file_refuses_an_ambiguous_name", "package_manager") {
     package::object *owner = env.packages->package_owning_file(eka2l1::guest_path{u"C:\\eka2l1test\\base.txt"});
     REQUIRE(owner != nullptr);
     REQUIRE(owner->uid == IF_BLOCK_PACKAGE_UID);
+}
+
+TEST_CASE("installed_files_for_application resolves app UID3 to a different SIS package UID", "package_manager") {
+    package_test_env env("installed_application_files_sid");
+    constexpr manager::uid application_uid = 0x87654321;
+    constexpr manager::uid sis_package_uid = 0xE1234A01;
+    REQUIRE(application_uid != sis_package_uid);
+
+    package::object owner;
+    owner.uid = sis_package_uid;
+    owner.install_type = package::install_type_normal_install;
+    owner.package_name = u"Owned game";
+    owner.vendor_name = u"EKA2L1";
+
+    package::file_description executable;
+    executable.target = guest_path{u"C:\\sys\\bin\\ownedgame.exe"};
+    executable.sid = application_uid;
+    executable.operation = static_cast<std::uint32_t>(loader::ss_op::install);
+    owner.file_descriptions.push_back(executable);
+
+    package::file_description resource;
+    resource.target = guest_path{u"C:\\resource\\apps\\ownedgame.rsc"};
+    resource.operation = static_cast<std::uint32_t>(loader::ss_op::install);
+    owner.file_descriptions.push_back(resource);
+
+    package::file_description rom_resource;
+    rom_resource.target = guest_path{u"Z:\\resource\\apps\\ownedgame.mbm"};
+    rom_resource.sid = application_uid;
+    rom_resource.operation = static_cast<std::uint32_t>(loader::ss_op::install);
+    owner.file_descriptions.push_back(rom_resource);
+    REQUIRE(env.packages->add_package(owner, nullptr));
+
+    const auto resolved = env.packages->installed_files_for_application(application_uid,
+        guest_path{u"C:\\system\\programs\\ownedgame.exe"});
+    CHECK(resolved.application_resolved);
+    CHECK(resolved.package_resolved);
+    CHECK_FALSE(resolved.registry_path_fallback);
+    CHECK_FALSE(resolved.directory_fallback);
+    CHECK(std::find(resolved.files.begin(), resolved.files.end(), executable.target) != resolved.files.end());
+    CHECK(std::find(resolved.files.begin(), resolved.files.end(), resource.target) != resolved.files.end());
+    CHECK(std::find(resolved.files.begin(), resolved.files.end(), rom_resource.target) == resolved.files.end());
+}
+
+TEST_CASE("installed_files_for_application resolves an exact SID-less registered executable path", "package_manager") {
+    package_test_env env("installed_application_files_exact");
+    package::object owner;
+    owner.uid = 0xE1234A03;
+    owner.install_type = package::install_type_normal_install;
+    owner.package_name = u"Exact legacy game";
+    owner.vendor_name = u"EKA2L1";
+
+    package::file_description executable;
+    executable.target = guest_path{u"C:\\sys\\bin\\exactgame.exe"};
+    executable.sid = 0;
+    executable.operation = static_cast<std::uint32_t>(loader::ss_op::install);
+    owner.file_descriptions.push_back(executable);
+    REQUIRE(env.packages->add_package(owner, nullptr));
+
+    const auto resolved = env.packages->installed_files_for_application(0x12345678, executable.target);
+    CHECK(resolved.application_resolved);
+    CHECK(resolved.package_resolved);
+    CHECK_FALSE(resolved.registry_path_fallback);
+    REQUIRE(resolved.files.size() == 1);
+    CHECK(resolved.files.front() == executable.target);
+}
+
+TEST_CASE("installed_files_for_application maps SID-less SIS v1 executable by unique basename", "package_manager") {
+    package_test_env env("installed_application_files_v1");
+    package::object owner;
+    owner.uid = 0xE1234A02;
+    owner.install_type = package::install_type_normal_install;
+    owner.package_name = u"Legacy owned game";
+    owner.vendor_name = u"EKA2L1";
+
+    package::file_description executable;
+    executable.target = guest_path{u"C:\\sys\\bin\\legacygame.exe"};
+    executable.sid = 0;
+    executable.operation = static_cast<std::uint32_t>(loader::ss_op::install);
+    owner.file_descriptions.push_back(executable);
+    REQUIRE(env.packages->add_package(owner, nullptr));
+
+    // UID3 is intentionally unrelated to the SIS package UID and there is no SID
+    // in the legacy file description, so the registered app path must resolve by
+    // a unique same-drive executable name.
+    const auto resolved = env.packages->installed_files_for_application(0x12345678,
+        guest_path{u"C:\\system\\programs\\legacygame.exe"});
+    CHECK(resolved.application_resolved);
+    CHECK(resolved.package_resolved);
+    CHECK_FALSE(resolved.registry_path_fallback);
+    REQUIRE(resolved.files.size() == 1);
+    CHECK(resolved.files.front() == executable.target);
+}
+
+TEST_CASE("installed_files_for_application does not guess among ambiguous basenames", "package_manager") {
+    package_test_env env("installed_application_files_ambiguous");
+    package::object first_owner;
+    first_owner.uid = 0xE1234A04;
+    first_owner.install_type = package::install_type_normal_install;
+    first_owner.package_name = u"First ambiguous game";
+    first_owner.vendor_name = u"EKA2L1";
+    package::file_description first_executable;
+    first_executable.target = guest_path{u"C:\\sys\\bin\\ambiguous.exe"};
+    first_executable.sid = 0;
+    first_executable.operation = static_cast<std::uint32_t>(loader::ss_op::install);
+    first_owner.file_descriptions.push_back(first_executable);
+    REQUIRE(env.packages->add_package(first_owner, nullptr));
+
+    package::object second_owner;
+    second_owner.uid = 0xE1234A05;
+    second_owner.install_type = package::install_type_normal_install;
+    second_owner.package_name = u"Second ambiguous game";
+    second_owner.vendor_name = u"EKA2L1";
+    package::file_description second_executable;
+    second_executable.target = guest_path{u"C:\\resource\\apps\\ambiguous.exe"};
+    second_executable.sid = 0;
+    second_executable.operation = static_cast<std::uint32_t>(loader::ss_op::install);
+    second_owner.file_descriptions.push_back(second_executable);
+    REQUIRE(env.packages->add_package(second_owner, nullptr));
+
+    const auto registry_executable = guest_path{u"C:\\system\\programs\\ambiguous.exe"};
+    const auto resolved = env.packages->installed_files_for_application(0x12345678, registry_executable);
+    CHECK(resolved.application_resolved);
+    CHECK_FALSE(resolved.package_resolved);
+    CHECK(resolved.registry_path_fallback);
+    CHECK_FALSE(resolved.directory_fallback);
+    CHECK(resolved.scoped_directories.empty());
+    REQUIRE(resolved.files.size() == 1);
+    CHECK(resolved.files.front() == registry_executable);
+}
+
+TEST_CASE("legacy no-package fallback exposes only a validated app-specific system apps root", "package_manager") {
+    package_test_env env("installed_application_files_legacy_fallback");
+    const auto executable = guest_path{u"C:\\system\\apps\\MyGame\\MyGame.exe"};
+    const auto resolved = env.packages->installed_files_for_application(0x23456789, executable);
+    CHECK(resolved.application_resolved);
+    CHECK_FALSE(resolved.package_resolved);
+    CHECK(resolved.registry_path_fallback);
+    CHECK(resolved.directory_fallback);
+    REQUIRE(resolved.files.size() == 1);
+    CHECK(resolved.files.front() == executable);
+    REQUIRE(resolved.scoped_directories.size() == 1);
+    CHECK(resolved.scoped_directories.front() == guest_path{u"C:\\system\\apps\\MyGame\\"});
+
+    const auto non_apps_registration = env.packages->installed_files_for_application(0x23456789,
+        guest_path{u"C:\\system\\programs\\Other.exe"});
+    CHECK(non_apps_registration.application_resolved);
+    CHECK(non_apps_registration.registry_path_fallback);
+    CHECK_FALSE(non_apps_registration.directory_fallback);
+    CHECK(non_apps_registration.scoped_directories.empty());
+    REQUIRE(non_apps_registration.files.size() == 1);
+
+    const auto root_executable = env.packages->installed_files_for_application(0x23456789,
+        guest_path{u"C:\\system\\apps\\RootGame.exe"});
+    CHECK(root_executable.application_resolved);
+    CHECK(root_executable.registry_path_fallback);
+    CHECK_FALSE(root_executable.directory_fallback);
+    CHECK(root_executable.scoped_directories.empty());
+    REQUIRE(root_executable.files.size() == 1);
+
+    const auto shared_apps_root = env.packages->installed_files_for_application(0x23456789,
+        guest_path{u"C:\\system\\apps\\"});
+    CHECK_FALSE(shared_apps_root.application_resolved);
+    CHECK_FALSE(shared_apps_root.package_resolved);
+    CHECK(shared_apps_root.files.empty());
+    CHECK(shared_apps_root.scoped_directories.empty());
+
+    const auto rom_registration = env.packages->installed_files_for_application(0x23456789,
+        guest_path{u"Z:\\system\\apps\\ROMGame\\ROMGame.exe"});
+    CHECK_FALSE(rom_registration.application_resolved);
+    CHECK(rom_registration.files.empty());
+    CHECK(rom_registration.scoped_directories.empty());
 }
 
 TEST_CASE("uninstall_refuses_rom_and_non_removable_packages", "package_manager") {

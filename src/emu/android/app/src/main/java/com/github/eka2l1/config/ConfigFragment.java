@@ -27,6 +27,8 @@ import android.graphics.drawable.ColorDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.DocumentsContract;
 import android.text.Editable;
 import android.text.InputFilter;
@@ -83,6 +85,23 @@ public class ConfigFragment extends Fragment implements View.OnClickListener {
     private EditText etTexturePackPath;
     private TextView tvTexturePackPaths;
     private String defaultTexturePackPath;
+    private boolean bindingTextureControls = true;
+    private Button cmdTextureExtract;
+    private Button cmdTextureExtractCancel;
+    private View progressTextureExtract;
+    private TextView tvTextureExtractStatus;
+    private TextureExtraction.Task textureExtraction;
+    private final Handler textureUiHandler = new Handler(Looper.getMainLooper());
+    private final Runnable textureScanPoll = new Runnable() {
+        @Override
+        public void run() {
+            if (getView() == null || !isResumed()) return;
+            updateTextureExtractionStatus();
+            if (textureExtraction != null && !textureExtraction.isFinished()) {
+                textureUiHandler.postDelayed(this, 250);
+            }
+        }
+    };
 
     private final ActivityResultLauncher<String[]> openBackgroundImageLauncher = registerForActivityResult(
             FileUtils.getFilePicker(),
@@ -276,6 +295,12 @@ public class ConfigFragment extends Fragment implements View.OnClickListener {
         cbTextureReplace = view.findViewById(R.id.cbTextureReplace);
         etTexturePackPath = view.findViewById(R.id.etTexturePackPath);
         tvTexturePackPaths = view.findViewById(R.id.tvTexturePackPaths);
+        cmdTextureExtract = view.findViewById(R.id.cmdTextureExtract);
+        cmdTextureExtractCancel = view.findViewById(R.id.cmdTextureExtractCancel);
+        progressTextureExtract = view.findViewById(R.id.progressTextureExtract);
+        tvTextureExtractStatus = view.findViewById(R.id.tvTextureExtractStatus);
+        cmdTextureExtract.setOnClickListener(this);
+        cmdTextureExtractCancel.setOnClickListener(this);
         view.findViewById(R.id.cmdTexturePackBrowse).setOnClickListener(this);
         view.findViewById(R.id.cmdTexturePackDefault).setOnClickListener(this);
 
@@ -384,7 +409,16 @@ public class ConfigFragment extends Fragment implements View.OnClickListener {
             }
         });
         cbShouldChildInherit.setOnCheckedChangeListener((buttonView, isChecked) -> compatChanged = true);
-        cbTextureDump.setOnCheckedChangeListener((buttonView, isChecked) -> compatChanged = true);
+        cbTextureDump.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            if (bindingTextureControls || dataStore == null) return;
+            compatChanged = true;
+            if (isChecked) {
+                startTextureExtraction();
+            } else if (textureExtraction != null && !textureExtraction.isFinished()) {
+                textureExtraction.cancel();
+                watchTextureExtraction();
+            }
+        });
         cbTextureReplace.setOnCheckedChangeListener((buttonView, isChecked) -> compatChanged = true);
         etTexturePackPath.addTextChangedListener(new TextWatcher() {
             @Override
@@ -499,6 +533,7 @@ public class ConfigFragment extends Fragment implements View.OnClickListener {
 
     @Override
     public void onPause() {
+        textureUiHandler.removeCallbacks(textureScanPoll);
         if (needShow && configDir != null) {
             saveParams();
         }
@@ -510,7 +545,19 @@ public class ConfigFragment extends Fragment implements View.OnClickListener {
         super.onResume();
         if (needShow) {
             loadParams(true);
+            if (!isProfile) {
+                textureExtraction = TextureExtraction.getInstance().find(uid,
+                        getTextureOutputRoot(), Emulator.getCurrentDevice());
+                watchTextureExtraction();
+            }
         }
+    }
+
+    @Override
+    public void onDestroyView() {
+        textureUiHandler.removeCallbacks(textureScanPoll);
+        textureExtraction = null;
+        super.onDestroyView();
     }
 
     private int parseInt(String s) {
@@ -536,11 +583,16 @@ public class ConfigFragment extends Fragment implements View.OnClickListener {
             etScreenRefreshRate.setText(dataStore.getString("fps", "60"));
             etSystemTimeDelay.setText(dataStore.getString("time-delay", "0"));
             cbShouldChildInherit.setChecked(dataStore.getBoolean("should-child-inherit-setting", true));
-            cbTextureDump.setChecked(dataStore.getBoolean("texture-dump", false));
-            cbTextureReplace.setChecked(dataStore.getBoolean("texture-replace", false));
-            defaultTexturePackPath = Emulator.getDefaultTexturePackPath();
-            etTexturePackPath.setText(dataStore.getString("texture-pack-path", ""));
-            updateTexturePackPaths();
+            bindingTextureControls = true;
+            try {
+                cbTextureDump.setChecked(dataStore.getBoolean("texture-dump", false));
+                cbTextureReplace.setChecked(dataStore.getBoolean("texture-replace", false));
+                defaultTexturePackPath = Emulator.getDefaultTexturePackPath();
+                etTexturePackPath.setText(dataStore.getString("texture-pack-path", ""));
+                updateTexturePackPaths();
+            } finally {
+                bindingTextureControls = false;
+            }
 
             loadedScreenMode = parseInt(dataStore.getString("screen-mode", "-1"));
             if (loadedScreenMode < -1) {
@@ -621,6 +673,69 @@ public class ConfigFragment extends Fragment implements View.OnClickListener {
             cbShowNotch.setVisibility(View.GONE);
         }
         hideLegacyHandsetControls();
+    }
+
+    private String getTextureOutputRoot() {
+        String root = etTexturePackPath.getText().toString().trim();
+        return root.isEmpty() ? defaultTexturePackPath : root;
+    }
+
+    private void startTextureExtraction() {
+        if (isProfile || uid == -1 || uid == 0 || defaultTexturePackPath == null) return;
+        textureExtraction = TextureExtraction.getInstance().start(uid,
+                getTextureOutputRoot(), Emulator.getCurrentDevice());
+        watchTextureExtraction();
+    }
+
+    private void watchTextureExtraction() {
+        textureUiHandler.removeCallbacks(textureScanPoll);
+        updateTextureExtractionStatus();
+        if (textureExtraction != null && !textureExtraction.isFinished() && isResumed()) {
+            textureUiHandler.postDelayed(textureScanPoll, 250);
+        }
+    }
+
+    private void updateTextureExtractionStatus() {
+        if (getView() == null || isProfile) return;
+        boolean busy = textureExtraction != null && !textureExtraction.isFinished();
+        cmdTextureExtract.setEnabled(!busy);
+        cmdTextureExtractCancel.setVisibility(busy ? View.VISIBLE : View.GONE);
+        cmdTextureExtractCancel.setEnabled(busy && !textureExtraction.isCancellationRequested());
+        progressTextureExtract.setVisibility(busy ? View.VISIBLE : View.GONE);
+        etTexturePackPath.setEnabled(!busy);
+        getView().findViewById(R.id.cmdTexturePackBrowse).setEnabled(!busy);
+        getView().findViewById(R.id.cmdTexturePackDefault).setEnabled(!busy);
+        if (textureExtraction == null) {
+            tvTextureExtractStatus.setText(R.string.pref_texture_scan_idle);
+        } else if (busy) {
+            tvTextureExtractStatus.setText(textureExtraction.isCancellationRequested()
+                    ? R.string.pref_texture_scan_cancelling : R.string.pref_texture_scan_running);
+        } else if (textureExtraction.getFailure() != null) {
+            tvTextureExtractStatus.setText(getString(R.string.pref_texture_scan_failure_detail,
+                    textureExtraction.getFailure().toString()));
+        } else {
+            long[] result = textureExtraction.getResult();
+            if (result == null || result.length != Emulator.TEXTURE_SCAN_RESULT_LENGTH) {
+                tvTextureExtractStatus.setText(textureExtraction.isCancellationRequested()
+                        ? R.string.pref_texture_scan_cancelled : R.string.pref_texture_scan_failed);
+                return;
+            }
+            int[] labels = {R.string.pref_texture_scan_complete, R.string.pref_texture_scan_no_app,
+                    R.string.pref_texture_scan_no_package, R.string.pref_texture_scan_no_images,
+                    R.string.pref_texture_scan_cancelled, R.string.pref_texture_scan_limited,
+                    R.string.pref_texture_scan_failed, R.string.pref_texture_scan_failed,
+                    R.string.pref_texture_scan_unsupported};
+            int status = (int) result[Emulator.TEXTURE_SCAN_STATUS];
+            int label = status >= 0 && status < labels.length ? labels[status]
+                    : R.string.pref_texture_scan_failed;
+            tvTextureExtractStatus.setText(getString(label) + "\n"
+                    + getString(R.string.pref_texture_scan_counts,
+                    result[Emulator.TEXTURE_SCAN_FILES_READ], result[Emulator.TEXTURE_SCAN_FILES_PLANNED],
+                    result[Emulator.TEXTURE_SCAN_IMAGES_FOUND], result[Emulator.TEXTURE_SCAN_OUTPUTS_VERIFIED],
+                    result[Emulator.TEXTURE_SCAN_READ_ERRORS], result[Emulator.TEXTURE_SCAN_WRITE_ERRORS],
+                    result[Emulator.TEXTURE_SCAN_IMAGES_SKIPPED],
+                    result[Emulator.TEXTURE_SCAN_UNSUPPORTED_FILES]));
+        }
     }
 
     private void updateTexturePackPaths() {
@@ -790,7 +905,12 @@ public class ConfigFragment extends Fragment implements View.OnClickListener {
     @Override
     public void onClick(View v) {
         int id = v.getId();
-        if (id == R.id.cmdTexturePackBrowse) {
+        if (id == R.id.cmdTextureExtract) {
+            startTextureExtraction();
+        } else if (id == R.id.cmdTextureExtractCancel) {
+            if (textureExtraction != null) textureExtraction.cancel();
+            watchTextureExtraction();
+        } else if (id == R.id.cmdTexturePackBrowse) {
             openTextureDirectoryLauncher.launch(null);
         } else if (id == R.id.cmdTexturePackDefault) {
             etTexturePackPath.setText("");

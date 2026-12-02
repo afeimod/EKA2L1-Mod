@@ -12,6 +12,7 @@ set(CORE_TEST_FILES
     ${CMAKE_CURRENT_SOURCE_DIR}/graphics/texture_upload.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/graphics/texture_pixels.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/graphics/texture_pack.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/graphics/texture_capture_integration.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/graphics/texture_resources.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/graphics/openvg.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/graphics/gles1.cpp

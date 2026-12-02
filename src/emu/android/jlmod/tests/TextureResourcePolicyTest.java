@@ -1,10 +1,14 @@
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.zip.CRC32;
+import java.util.zip.DeflaterOutputStream;
+import java.util.zip.InflaterInputStream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 import java.util.zip.ZipOutputStream;
@@ -26,7 +30,68 @@ public final class TextureResourcePolicyTest {
         return new Budget(bytes, entries, images, 60000, () -> true);
     }
 
+    private static void writeChunk(DataOutputStream out, String name, byte[] payload) throws IOException {
+        byte[] type = name.getBytes(StandardCharsets.US_ASCII);
+        CRC32 crc = new CRC32();
+        crc.update(type);
+        crc.update(payload);
+        out.writeInt(payload.length);
+        out.write(type);
+        out.write(payload);
+        out.writeInt((int) crc.getValue());
+    }
+
+    /** A real 2x1 RGBA image: filter zero, opaque red, half-transparent blue. */
+    private static byte[] png(int width, int height, byte[] compressedPixels) throws IOException {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        DataOutputStream out = new DataOutputStream(bytes);
+        out.write(new byte[]{(byte) 137, 80, 78, 71, 13, 10, 26, 10});
+        ByteArrayOutputStream header = new ByteArrayOutputStream();
+        DataOutputStream fields = new DataOutputStream(header);
+        fields.writeInt(width);
+        fields.writeInt(height);
+        fields.write(new byte[]{8, 6, 0, 0, 0});
+        writeChunk(out, "IHDR", header.toByteArray());
+        if (compressedPixels != null) writeChunk(out, "IDAT", compressedPixels);
+        writeChunk(out, "IEND", new byte[0]);
+        return bytes.toByteArray();
+    }
+
+    private static boolean validPng(byte[] bytes, int width, int height) {
+        return TextureResourcePolicy.isValidPng(bytes, width, height, 8192, 16L * 1024 * 1024);
+    }
+
+    private static void checkPngValidation() throws IOException {
+        byte[] pixels = {0, (byte) 255, 0, 0, (byte) 255, 0, 0, (byte) 255, (byte) 128};
+        ByteArrayOutputStream compressed = new ByteArrayOutputStream();
+        try (DeflaterOutputStream zlib = new DeflaterOutputStream(compressed)) { zlib.write(pixels); }
+        byte[] idat = compressed.toByteArray();
+        try (InflaterInputStream zlib = new InflaterInputStream(new ByteArrayInputStream(idat))) {
+            check(Arrays.equals(pixels, TextureResourcePolicy.readBounded(zlib, 100, null)));
+        }
+        byte[] valid = png(2, 1, idat);
+        check(validPng(valid, 2, 1));
+        check(validPng(valid, -1, -1));
+        check(!validPng(png(2, 1, null), 2, 1));
+        byte[] badCrc = valid.clone();
+        badCrc[29] ^= 1; // IHDR checksum, independent of dimension validity.
+        check(!validPng(badCrc, 2, 1));
+        byte[] badDataCrc = valid.clone();
+        badDataCrc[41] ^= 1; // First compressed IDAT byte, checksum unchanged.
+        check(!validPng(badDataCrc, 2, 1));
+        check(!validPng(Arrays.copyOf(valid, valid.length - 1), 2, 1));
+        check(!validPng(Arrays.copyOf(valid, 42), 2, 1));
+        check(!validPng(png(0, 1, idat), -1, -1));
+        check(!validPng(png(2, -1, idat), -1, -1));
+        check(!validPng(png(8193, 1, idat), -1, -1));
+        check(!validPng(png(8192, 8192, idat), -1, -1));
+        check(!validPng(valid, 3, 1));
+        check(!validPng(valid, 2, 2));
+        check(!validPng(Arrays.copyOf(valid, valid.length + 1), 2, 1));
+    }
+
     public static void main(String[] args) throws Exception {
+        checkPngValidation();
         byte[] first = "abc".getBytes(StandardCharsets.UTF_8);
         String key = TextureResourcePolicy.contentFileName(first);
         check(key.equals("texture-ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad.png"));
