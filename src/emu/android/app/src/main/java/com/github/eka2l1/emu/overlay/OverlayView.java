@@ -23,6 +23,7 @@ import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Rect;
 import android.util.AttributeSet;
+import android.view.MotionEvent;
 import android.view.View;
 
 public class OverlayView extends View {
@@ -48,5 +49,34 @@ public class OverlayView extends View {
 
     public void setOverlay(Overlay overlay) {
         this.overlay = overlay;
+        postInvalidate();
+    }
+
+    /**
+     * Routes one pointer in the same surface-local coordinate space used by
+     * {@link Overlay#resize(android.graphics.RectF, android.graphics.RectF)}. A false result
+     * means the caller should pass the touch through to the game's native touch handler.
+     */
+    public boolean dispatchPointerEvent(int action, int pointerId, float x, float y) {
+        if (overlay == null) {
+            return false;
+        }
+        switch (action) {
+            case MotionEvent.ACTION_DOWN:
+            case MotionEvent.ACTION_POINTER_DOWN:
+                return overlay.pointerPressed(pointerId, x, y);
+            case MotionEvent.ACTION_MOVE:
+                return overlay.pointerDragged(pointerId, x, y);
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_POINTER_UP:
+                return overlay.pointerReleased(pointerId, x, y);
+            case MotionEvent.ACTION_CANCEL:
+                if (overlay instanceof VirtualKeyboard) {
+                    ((VirtualKeyboard) overlay).releaseKeys();
+                }
+                return true;
+            default:
+                return false;
+        }
     }
 }

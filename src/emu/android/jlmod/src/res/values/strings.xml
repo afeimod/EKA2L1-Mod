@@ -265,4 +265,7 @@
     <string name="jlmod_virtual_key_up" translatable="false">↑</string>
     <string name="jlmod_warn_install_from_net">File will be downloaded from Internet</string>
     <string name="jlmod_warning">Warning!</string>
+    <string name="jlmod_control_editor">Edit virtual controls</string>
+    <string name="jlmod_navigation_mode">D-pad / joystick</string>
+    <string name="jlmod_keyboard_alpha">Button transparency</string>
 </resources>

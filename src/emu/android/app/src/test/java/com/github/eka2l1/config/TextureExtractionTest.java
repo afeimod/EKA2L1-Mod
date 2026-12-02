@@ -130,6 +130,25 @@ public class TextureExtractionTest {
     }
 
     @Test
+    public void extendedResultBuffersArePreservedAndDefensivelyCopied() {
+        QueuedExecutor executor = new QueuedExecutor();
+        long[] source = new long[Emulator.TEXTURE_SCAN_EXTENDED_LENGTH];
+        source[Emulator.TEXTURE_SCAN_FILES_LIMITED] = 3;
+        source[Emulator.TEXTURE_SCAN_EXPANDED_BYTES] = 123456789L;
+        TextureExtraction jobs = new TextureExtraction(executor, (uid, root, cancel) -> source);
+        TextureExtraction.Task task = jobs.start(11, "/textures", 1);
+        executor.drain();
+
+        source[Emulator.TEXTURE_SCAN_EXPANDED_BYTES] = 0;
+        long[] exposed = task.getResult();
+        assertEquals(Emulator.TEXTURE_SCAN_EXTENDED_LENGTH, exposed.length);
+        assertEquals(3, exposed[Emulator.TEXTURE_SCAN_FILES_LIMITED]);
+        assertEquals(123456789L, exposed[Emulator.TEXTURE_SCAN_EXPANDED_BYTES]);
+        exposed[Emulator.TEXTURE_SCAN_FILES_LIMITED] = 0;
+        assertEquals(3, task.getResult()[Emulator.TEXTURE_SCAN_FILES_LIMITED]);
+    }
+
+    @Test
     public void nativeFailureIsReportedWithoutInventingSuccess() {
         QueuedExecutor executor = new QueuedExecutor();
         TextureExtraction jobs = new TextureExtraction(executor, (uid, root, cancel) -> {

@@ -715,7 +715,7 @@ public class ConfigFragment extends Fragment implements View.OnClickListener {
                     textureExtraction.getFailure().toString()));
         } else {
             long[] result = textureExtraction.getResult();
-            if (result == null || result.length != Emulator.TEXTURE_SCAN_RESULT_LENGTH) {
+            if (result == null || result.length < Emulator.TEXTURE_SCAN_RESULT_LENGTH) {
                 tvTextureExtractStatus.setText(textureExtraction.isCancellationRequested()
                         ? R.string.pref_texture_scan_cancelled : R.string.pref_texture_scan_failed);
                 return;
@@ -734,8 +734,22 @@ public class ConfigFragment extends Fragment implements View.OnClickListener {
                     result[Emulator.TEXTURE_SCAN_IMAGES_FOUND], result[Emulator.TEXTURE_SCAN_OUTPUTS_VERIFIED],
                     result[Emulator.TEXTURE_SCAN_READ_ERRORS], result[Emulator.TEXTURE_SCAN_WRITE_ERRORS],
                     result[Emulator.TEXTURE_SCAN_IMAGES_SKIPPED],
-                    result[Emulator.TEXTURE_SCAN_UNSUPPORTED_FILES]));
+                                         result[Emulator.TEXTURE_SCAN_UNSUPPORTED_FILES]) + "\n"
+                    + getString(R.string.texture_scan_archive_diagnostics,
+                     optionalTextureScanValue(result, Emulator.TEXTURE_SCAN_ARCHIVES_OPENED),
+                     optionalTextureScanValue(result, Emulator.TEXTURE_SCAN_ARCHIVE_ENTRIES),
+                     optionalTextureScanValue(result, Emulator.TEXTURE_SCAN_COMPRESSED_STREAMS),
+                     optionalTextureScanValue(result, Emulator.TEXTURE_SCAN_ENCRYPTED_ENTRIES),
+                     optionalTextureScanValue(result, Emulator.TEXTURE_SCAN_ARCHIVE_ERRORS),
+                     optionalTextureScanValue(result, Emulator.TEXTURE_SCAN_FILES_LIMITED),
+                     optionalTextureScanValue(result, Emulator.TEXTURE_SCAN_REJECTED_SIGNATURES),
+                     optionalTextureScanValue(result, Emulator.TEXTURE_SCAN_EXPANDED_BYTES)));
+
         }
+    }
+
+    private long optionalTextureScanValue(long[] result, int index) {
+        return result != null && result.length > index ? result[index] : 0;
     }
 
     private void updateTexturePackPaths() {

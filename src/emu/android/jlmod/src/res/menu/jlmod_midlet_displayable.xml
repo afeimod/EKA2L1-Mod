@@ -43,6 +43,15 @@
                     android:id="@+id/action_layout_edit_mode"
                     android:title="@string/jlmod_layout_edit_mode" />
                 <item
+                    android:id="@+id/action_control_editor"
+                    android:title="@string/jlmod_control_editor" />
+                <item
+                    android:id="@+id/action_navigation_mode"
+                    android:title="@string/jlmod_navigation_mode" />
+                <item
+                    android:id="@+id/action_keyboard_alpha"
+                    android:title="@string/jlmod_keyboard_alpha" />
+                <item
                     android:id="@+id/action_layout_scale_mode"
                     android:title="@string/jlmod_layout_scale_mode" />
                 <item

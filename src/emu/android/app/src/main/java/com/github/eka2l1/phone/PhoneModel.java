@@ -78,7 +78,11 @@ public enum PhoneModel {
         com.github.eka2l1.settings.AppDataStore store=com.github.eka2l1.settings.AppDataStore.getAndroidStore();
         PhoneModel model=parse(store.getString(PREF,"ULTRA"));
         String mode=store.getString("phone-orientation","auto");
-        boolean landscape=model.family()==QD||mode.equals("landscape");
+        if(!PhoneUi.isFrameEnabled()&&mode.equals("auto")){
+            activity.setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+            return;
+        }
+        boolean landscape=mode.equals("landscape")||(mode.equals("auto")&&model.family()==QD);
         activity.setRequestedOrientation(landscape
             ? android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
             : android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);

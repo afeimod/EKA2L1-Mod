@@ -920,14 +920,18 @@ public class Emulator {
 
     /**
      * Fixed result schema for extractInstalledTextures(int,String,AtomicBoolean).
-     * Slot 0 is one of TEXTURE_SCAN_STATUS_* status values; slots 1..16 are the
-     * boolean/counter fields documented below. Booleans are encoded as 0/1.
+     * Slots 0..16 are the minimum compatible result; slots 17..24 are optional
+     * archive diagnostics. Slot 0 is one of TEXTURE_SCAN_STATUS_* status values;
+     * slots 1..16 are the boolean/counter fields documented below. Booleans are encoded as 0/1.
      * [1] application_resolved, [2] files_planned, [3] files_considered,
      * [4] files_read, [5] read_errors, [6] unrecognized_files, [7] candidates,
      * [8] images_found (successful decode), [9] outputs_verified,
      * [10] write_errors, [11] images_skipped, [12] input_bytes,
      * [13] rgba_bytes, [14] budget_exhausted, [15] cancelled,
      * [16] unsupported_files (recognized resources not supported by the decoder).
+     * [17] rejected_signatures, [18] archives_opened, [19] archive_entries,
+     * [20] compressed_streams, [21] encrypted_entries, [22] archive_errors,
+     * [23] files_limited, [24] expanded_bytes.
      */
     public static final int TEXTURE_SCAN_STATUS_OK = 0;
     public static final int TEXTURE_SCAN_STATUS_NO_APP = 1;
@@ -939,6 +943,7 @@ public class Emulator {
     public static final int TEXTURE_SCAN_STATUS_INVALID_ARGS = 7;
     public static final int TEXTURE_SCAN_STATUS_UNSUPPORTED_RESOURCES = 8;
     public static final int TEXTURE_SCAN_RESULT_LENGTH = 17;
+    public static final int TEXTURE_SCAN_EXTENDED_LENGTH = 25;
     public static final int TEXTURE_SCAN_STATUS = 0;
     public static final int TEXTURE_SCAN_APPLICATION_RESOLVED = 1;
     public static final int TEXTURE_SCAN_FILES_PLANNED = 2;
@@ -956,6 +961,14 @@ public class Emulator {
     public static final int TEXTURE_SCAN_BUDGET_EXHAUSTED = 14;
     public static final int TEXTURE_SCAN_CANCELLED = 15;
     public static final int TEXTURE_SCAN_UNSUPPORTED_FILES = 16;
+    public static final int TEXTURE_SCAN_REJECTED_SIGNATURES = 17;
+    public static final int TEXTURE_SCAN_ARCHIVES_OPENED = 18;
+    public static final int TEXTURE_SCAN_ARCHIVE_ENTRIES = 19;
+    public static final int TEXTURE_SCAN_COMPRESSED_STREAMS = 20;
+    public static final int TEXTURE_SCAN_ENCRYPTED_ENTRIES = 21;
+    public static final int TEXTURE_SCAN_ARCHIVE_ERRORS = 22;
+    public static final int TEXTURE_SCAN_FILES_LIMITED = 23;
+    public static final int TEXTURE_SCAN_EXPANDED_BYTES = 24;
 
     public static native long[] extractInstalledTextures(int uid, String root,
                                                           java.util.concurrent.atomic.AtomicBoolean cancelled);

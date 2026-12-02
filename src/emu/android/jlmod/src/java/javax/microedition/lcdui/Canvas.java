@@ -54,6 +54,8 @@ import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
 import java.nio.IntBuffer;
 import java.util.List;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 import javax.microedition.khronos.egl.EGLConfig;
@@ -154,6 +156,17 @@ public abstract class Canvas extends Displayable {
 	private FpsCounter fpsCounter;
 	private boolean skipLeftSoft;
 	private boolean skipRightSoft;
+	private boolean hostViewportOverride;
+	private int hostLogicalWidth, hostLogicalHeight, hostLogicalContentHeight;
+	private ViewCallbacks viewCallbacks;
+	private final Map<Integer, ActivePointer> activePointers = new HashMap<>();
+	private static final int POINTER_IGNORED = 0, POINTER_CONTROL = 1, POINTER_GAME = 2;
+
+	private static final class ActivePointer {
+		final int owner;
+		int x, y;
+		ActivePointer(int owner) { this.owner = owner; }
+	}
 
 	protected Canvas() {
 		this(settings.forceFullscreen);
@@ -263,7 +276,7 @@ public abstract class Canvas extends Displayable {
 		g.bind(canvas);
 		g.clear(settings.screenBackgroundColor | Color.BLACK);
 		SkinLayer skinLayer = SkinLayer.getInstance();
-		int p = skinLayer != null && skinLayer.hasDisplayFrame() ? 0 : settings.screenPadding;
+		int p = hostViewportOverride || skinLayer != null && skinLayer.hasDisplayFrame() ? 0 : settings.screenPadding;
 		canvas.clipRect(p, p, displayWidth - p, displayHeight - p);
 		synchronized (bufferLock) {
 			offscreenCopy.getRenderBitmap().prepareToDraw();
@@ -317,22 +330,23 @@ public abstract class Canvas extends Displayable {
 		int scaledDisplayWidth;
 		int scaledDisplayHeight;
 
-		SkinLayer skinLayer = SkinLayer.getInstance();
+		int padding = hostViewportOverride ? 0 : settings.screenPadding;
+		SkinLayer skinLayer = hostViewportOverride ? null : SkinLayer.getInstance();
 		if (skinLayer != null && skinLayer.hasDisplayFrame()) {
 			skinLayer.resize(virtualScreen, 0, 0, displayWidth, displayHeight);
 			scaledDisplayWidth = (int) virtualScreen.width();
 			scaledDisplayHeight = (int) virtualScreen.height();
 		} else {
-			scaledDisplayWidth = displayWidth - settings.screenPadding * 2;
+			scaledDisplayWidth = displayWidth - padding * 2;
 			VirtualKeyboard vk = ContextHolder.getVk();
-			boolean isPhoneSkin = vk != null && vk.isPhone();
+			boolean isPhoneSkin = !hostViewportOverride && vk != null && vk.isPhone();
 
 			// if phone keyboard layout is active, then scale down the virtual screen
 			if (isPhoneSkin) {
 				float vkHeight = vk.getPhoneKeyboardHeight(displayWidth, displayHeight);
 				scaledDisplayHeight = (int) (displayHeight - vkHeight - 1) - settings.screenPadding;
 			} else {
-				scaledDisplayHeight = displayHeight - settings.screenPadding * 2;
+				scaledDisplayHeight = displayHeight - padding * 2;
 			}
 		}
 
@@ -360,10 +374,18 @@ public abstract class Canvas extends Displayable {
 			}
 		}
 
+		if (hostViewportOverride) {
+			if (hostLogicalWidth > 0 && hostLogicalHeight > 0) {
+				width = hostLogicalWidth; height = hostLogicalHeight;
+			} else {
+				hostLogicalWidth = width; hostLogicalHeight = height;
+			}
+		}
+
 		// We turn the size of the canvas into the size of the image
 		// that will be displayed on the screen of the device.
-		int scaleRatio = settings.screenScaleRatio;
-		switch (settings.screenScaleType) {
+		int scaleRatio = hostViewportOverride ? 100 : settings.screenScaleRatio;
+		switch (hostViewportOverride ? 2 : settings.screenScaleType) {
 			case 0 -> {
 				// without scaling
 				onWidth = width;
@@ -396,7 +418,7 @@ public abstract class Canvas extends Displayable {
 		onWidth = onWidth * scaleRatio / 100;
 		onHeight = onHeight * scaleRatio / 100;
 
-		switch (settings.screenGravity) {
+		switch (hostViewportOverride ? 2 : settings.screenGravity) {
 			case 0 -> { // left
 				onX = 0;
 				onY = (scaledDisplayHeight - onHeight) / 2;
@@ -423,8 +445,8 @@ public abstract class Canvas extends Displayable {
 			onX += virtualScreen.left;
 			onY += virtualScreen.top;
 		} else {
-			onX += settings.screenPadding;
-			onY += settings.screenPadding;
+			onX += padding;
+			onY += padding;
 		}
 
 		// calculate the maximum height
@@ -435,11 +457,16 @@ public abstract class Canvas extends Displayable {
 		float softBarHeight = softBar.bounds.height();
 		if (softBarHeight > 0) {
 			float scaleY = (float) onHeight / height;
-			height = (int) (height - softBarHeight / scaleY);
+			if (hostViewportOverride) {
+				if (hostLogicalContentHeight <= 0)
+					hostLogicalContentHeight = Math.max(1, (int) (height - softBarHeight / scaleY));
+				height = hostLogicalContentHeight;
+			} else {
+				height = (int) (height - softBarHeight / scaleY);
+			}
 			onHeight -= softBarHeight;
 		}
 
-		RectF screen = new RectF(0, 0, displayWidth, displayHeight);
 		virtualScreen.set(onX, onY, onX + onWidth, onY + onHeight);
 
 		synchronized (bufferLock) {
@@ -450,9 +477,7 @@ public abstract class Canvas extends Displayable {
 				offscreenCopy.setSize(width, height);
 			}
 		}
-		if (overlay != null) {
-			overlay.resize(screen, onX, onY, onX + onWidth, onY + onHeight + softBarHeight);
-		}
+		refreshControlLayout();
 		if (skinLayer != null && !skinLayer.hasDisplayFrame()) {
 			skinLayer.resize(virtualScreen, 0, 0, displayWidth, displayHeight);
 		}
@@ -471,6 +496,134 @@ public abstract class Canvas extends Displayable {
 			renderer.updateSize(gl, gt, gr, gb, textureLimits[1], textureLimits[0]);
 		}
 		repaintInternal();
+	}
+
+	/** Render a custom host viewport without overwriting the saved JL-Mod profile. */
+	public void setHostViewportOverride(boolean enabled) {
+		if (hostViewportOverride == enabled) return;
+		cancelPointerInput();
+		hostLogicalWidth = enabled ? width : 0;
+		hostLogicalHeight = enabled ? maxHeight : 0;
+		hostLogicalContentHeight = 0;
+		if (enabled && height > 0 && maxHeight > 0) {
+			if (!fullscreen) hostLogicalContentHeight = height;
+			else if (onHeight > 0) hostLogicalContentHeight = Math.max(1, maxHeight
+					- (int) (canvasWrapper.getTextHeight() * softBar.textScale * height / onHeight));
+		}
+		hostViewportOverride = enabled;
+		if (displayWidth > 0 && displayHeight > 0 && checkSizeChanged()) {
+			Display.postEvent(CanvasEvent.getInstance(this, CanvasEvent.SIZE_CHANGED, width, height));
+		}
+	}
+
+	/** Rebase game layers locally; keyboard bounds use the full host window. */
+	public void refreshControlLayout() {
+		if (innerView == null) return;
+		MicroActivity activity = ContextHolder.getActivity();
+		OverlayView gameOverlay = activity.findViewById(R.id.overlay);
+		SkinLayer configuredSkin = SkinLayer.getInstance();
+		if (gameOverlay != null && configuredSkin != null) gameOverlay.post(() -> {
+			if (activity.getCurrent() != this) return;
+			if (hostViewportOverride) gameOverlay.removeLayer(configuredSkin);
+			else gameOverlay.addLayer(configuredSkin, 0);
+			gameOverlay.postInvalidate();
+		});
+		if (gameOverlay != null && gameOverlay.getParent() instanceof ViewGroup) {
+			ViewGroup root = (ViewGroup) gameOverlay.getParent();
+			android.view.ViewParent parent = innerView.getParent();
+			while (parent != null && parent != root) parent = parent.getParent();
+			if (parent == root) {
+				Rect rect = new Rect(); innerView.getDrawingRect(rect);
+				root.offsetDescendantRectToMyCoords(innerView, rect);
+				gameOverlay.setLocation(rect.left - gameOverlay.getLeft(), rect.top - gameOverlay.getTop());
+				gameOverlay.postInvalidate();
+			}
+		}
+		OverlayView controls = activity.getControlsOverlay();
+		if (overlay == null || controls == null || controls.getWidth() <= 0 || controls.getHeight() <= 0) return;
+		if (controls == gameOverlay) {
+			overlay.resize(new RectF(0, 0, displayWidth, displayHeight), onX, onY,
+					onX + onWidth, onY + onHeight + softBar.bounds.height());
+			return;
+		}
+		int[] gamePosition = new int[2], controlPosition = new int[2];
+		innerView.getLocationOnScreen(gamePosition); controls.getLocationOnScreen(controlPosition);
+		float x = gamePosition[0] - controlPosition[0], y = gamePosition[1] - controlPosition[1];
+		overlay.resize(new RectF(0, 0, controls.getWidth(), controls.getHeight()),
+				x + onX, y + onY, x + onX + onWidth, y + onY + onHeight + softBar.bounds.height());
+	}
+
+	public void attachVirtualKeyboard(VirtualKeyboard keyboard) {
+		cancelPointerInput();
+		overlay = keyboard;
+		keyboard.setTarget(this);
+		refreshControlLayout();
+	}
+
+	public boolean dispatchControlTouch(View source, MotionEvent event) {
+		return viewCallbacks != null && routePointerEvent(source, event);
+	}
+
+	/** Pair every MIDlet press when canceling, even if the pointer moved outside. */
+	public synchronized void cancelPointerInput() {
+		for (Map.Entry<Integer, ActivePointer> entry : activePointers.entrySet()) {
+			ActivePointer pointer = entry.getValue();
+			if (pointer.owner == POINTER_GAME) PointerEvent.sendReleased(this, entry.getKey(), pointer.x, pointer.y);
+		}
+		activePointers.clear();
+		if (overlay != null) overlay.cancel();
+	}
+
+	private synchronized boolean routePointerEvent(View source, MotionEvent event) {
+		if (innerView == null) return false;
+		int action = event.getActionMasked();
+		OverlayView controls = ContextHolder.getActivity().getControlsOverlay();
+		Overlay keys = controls == null ? null : overlay;
+		int[] sourcePosition = new int[2], gamePosition = new int[2], controlPosition = new int[2];
+		source.getLocationOnScreen(sourcePosition); innerView.getLocationOnScreen(gamePosition);
+		if (controls == ContextHolder.getActivity().findViewById(R.id.overlay)) {
+			controlPosition[0] = gamePosition[0]; controlPosition[1] = gamePosition[1];
+		} else if (controls != null) controls.getLocationOnScreen(controlPosition);
+		float gameDx = sourcePosition[0] - gamePosition[0], gameDy = sourcePosition[1] - gamePosition[1];
+		float keyDx = sourcePosition[0] - controlPosition[0], keyDy = sourcePosition[1] - controlPosition[1];
+		if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) {
+			if (action == MotionEvent.ACTION_DOWN) { cancelPointerInput(); if (keys != null) keys.show(); }
+			int index = event.getActionIndex(), id = event.getPointerId(index);
+			float x = event.getX(index), y = event.getY(index);
+			boolean handled = keys != null && keys.pointerPressed(id, x + keyDx, y + keyDy);
+			if (keys instanceof VirtualKeyboard) handled |= ((VirtualKeyboard) keys).checkPointerHandled(id);
+			ActivePointer pointer = new ActivePointer(handled ? POINTER_CONTROL
+					: settings.touchInput && virtualScreen.contains(x + gameDx, y + gameDy) ? POINTER_GAME : POINTER_IGNORED);
+			activePointers.put(id, pointer);
+			if (pointer.owner == POINTER_GAME) {
+				pointer.x = convertPointerX(x + gameDx); pointer.y = convertPointerY(y + gameDy);
+				PointerEvent.sendPressed(this, id, pointer.x, pointer.y);
+			}
+		} else if (action == MotionEvent.ACTION_MOVE) {
+			for (int h = 0; h <= event.getHistorySize(); h++) {
+				for (int p = 0; p < event.getPointerCount(); p++) {
+					int id = event.getPointerId(p); ActivePointer pointer = activePointers.get(id);
+					if (pointer == null) continue;
+					float x = h < event.getHistorySize() ? event.getHistoricalX(p, h) : event.getX(p);
+					float y = h < event.getHistorySize() ? event.getHistoricalY(p, h) : event.getY(p);
+					if (pointer.owner == POINTER_CONTROL && keys != null) keys.pointerDragged(id, x + keyDx, y + keyDy);
+					else if (pointer.owner == POINTER_GAME) {
+						pointer.x = convertPointerX(x + gameDx); pointer.y = convertPointerY(y + gameDy);
+						PointerEvent.sendDragged(this, id, pointer.x, pointer.y);
+					}
+				}
+			}
+		} else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP) {
+			int index = event.getActionIndex(), id = event.getPointerId(index);
+			ActivePointer pointer = activePointers.remove(id);
+			float x = event.getX(index), y = event.getY(index);
+			if (pointer != null && pointer.owner == POINTER_CONTROL && keys != null) keys.pointerReleased(id, x + keyDx, y + keyDy);
+			else if (pointer != null && pointer.owner == POINTER_GAME) PointerEvent.sendReleased(this, id,
+					convertPointerX(x + gameDx), convertPointerY(y + gameDy));
+			if (action == MotionEvent.ACTION_UP && keys != null) keys.hide();
+		} else if (action == MotionEvent.ACTION_CANCEL) cancelPointerInput();
+		else return false;
+		return true;
 	}
 
 	/** Active UV extent; logical image bounds must never be used as texture pixels. */
@@ -522,6 +675,10 @@ public abstract class Canvas extends Displayable {
 				innerView = canvasView;
 			}
 			ViewCallbacks callback = new ViewCallbacks(innerView);
+			viewCallbacks = callback;
+			innerView.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob) -> {
+				if (l != ol || t != ot || r != or || b != ob) { cancelPointerInput(); refreshControlLayout(); }
+			});
 			innerView.getHolder().addCallback(callback);
 			innerView.setOnTouchListener(callback);
 			innerView.setOnKeyListener(callback);
@@ -534,6 +691,8 @@ public abstract class Canvas extends Displayable {
 
 	@Override
 	public void clearDisplayableView() {
+		cancelPointerInput();
+		viewCallbacks = null;
 		super.clearDisplayableView();
 		layout = null;
 		innerView = null;
@@ -660,7 +819,7 @@ public abstract class Canvas extends Displayable {
 				g.bind(canvas);
 				g.clear(settings.screenBackgroundColor | Color.BLACK);
 				SkinLayer skinLayer = SkinLayer.getInstance();
-				int p = skinLayer != null && skinLayer.hasDisplayFrame() ? 0 : settings.screenPadding;
+				int p = hostViewportOverride || skinLayer != null && skinLayer.hasDisplayFrame() ? 0 : settings.screenPadding;
 				canvas.clipRect(p, p, displayWidth - p, displayHeight - p);
 				synchronized (bufferLock) {
 					g.drawImage(offscreenCopy, virtualScreen);
@@ -777,7 +936,7 @@ public abstract class Canvas extends Displayable {
 		public void onSurfaceChanged(GL10 gl, int width, int height) {
 			glViewport(0, 0, width, height);
 			SkinLayer skinLayer = SkinLayer.getInstance();
-			int p = skinLayer != null && skinLayer.hasDisplayFrame() ? 0 : settings.screenPadding;
+			int p = hostViewportOverride || skinLayer != null && skinLayer.hasDisplayFrame() ? 0 : settings.screenPadding;
 			glScissor(p, p, width - 2 * p, height - 2 * p);
 			if (program.uPixelDelta >= 0) {
 				glUniform2f(program.uPixelDelta, 1.0f / width, 1.0f / height);
@@ -1039,95 +1198,12 @@ public abstract class Canvas extends Displayable {
 		@Override
 		@SuppressLint("ClickableViewAccessibility")
 		public boolean onTouch(View v, MotionEvent event) {
-			switch (event.getActionMasked()) {
-				case MotionEvent.ACTION_DOWN:
-					if (overlay != null) {
-						overlay.show();
-					}
-				case MotionEvent.ACTION_POINTER_DOWN: {
-					int index = event.getActionIndex();
-					int id = event.getPointerId(index);
-					float x = event.getX(index);
-					float y = event.getY(index);
-					if (overlay != null) {
-						overlay.pointerPressed(id, x, y);
-					}
-					if (settings.touchInput && virtualScreen.contains(x, y)) {
-						PointerEvent.sendPressed(Canvas.this,
-								id,
-								convertPointerX(x),
-								convertPointerY(y));
-					}
-					break;
-				}
-				case MotionEvent.ACTION_MOVE: {
-					int pointerCount = event.getPointerCount();
-					int historySize = event.getHistorySize();
-					for (int h = 0; h < historySize; h++) {
-						for (int p = 0; p < pointerCount; p++) {
-							int id = event.getPointerId(p);
-							float x = event.getHistoricalX(p, h);
-							float y = event.getHistoricalY(p, h);
-							if (overlay != null) {
-								overlay.pointerDragged(id, x, y);
-							}
-							if (settings.touchInput) {
-								PointerEvent.sendDragged(Canvas.this,
-										id,
-										convertPointerX(x),
-										convertPointerY(y));
-							}
-						}
-					}
-					for (int p = 0; p < pointerCount; p++) {
-						int id = event.getPointerId(p);
-						float x = event.getX(p);
-						float y = event.getY(p);
-						if (overlay != null) {
-							overlay.pointerDragged(id, x, y);
-						}
-						if (settings.touchInput) {
-							PointerEvent.sendDragged(Canvas.this,
-									id,
-									convertPointerX(x),
-									convertPointerY(y));
-						}
-					}
-					break;
-				}
-				case MotionEvent.ACTION_UP:
-					if (overlay != null) {
-						overlay.hide();
-					}
-				case MotionEvent.ACTION_POINTER_UP: {
-					int index = event.getActionIndex();
-					int id = event.getPointerId(index);
-					float x = event.getX(index);
-					float y = event.getY(index);
-					if (overlay != null) {
-						overlay.pointerReleased(id, x, y);
-					}
-					if (settings.touchInput) {
-						PointerEvent.sendReleased(Canvas.this,
-								id,
-								convertPointerX(x),
-								convertPointerY(y));
-					}
-					break;
-				}
-				case MotionEvent.ACTION_CANCEL:
-					if (overlay != null) {
-						overlay.cancel();
-					}
-					break;
-				default:
-					return false;
-			}
-			return true;
+			return routePointerEvent(v, event);
 		}
 
 		@Override
 		public void surfaceChanged(@NonNull SurfaceHolder holder, int format, int newWidth, int newHeight) {
+			cancelPointerInput();
 			if (displayWidth > displayHeight) {
 				if (newWidth < newHeight) {
 					softBar.closeMenu();
@@ -1165,10 +1241,12 @@ public abstract class Canvas extends Displayable {
 			if (overlay != null) {
 				overlay.setTarget(Canvas.this);
 			}
+			refreshControlLayout();
 		}
 
 		@Override
 		public void surfaceDestroyed(@NonNull SurfaceHolder holder) {
+			cancelPointerInput();
 			if (renderer != null) {
 				renderer.stop();
 			}
@@ -1234,9 +1312,14 @@ public abstract class Canvas extends Displayable {
 			PopupWindow popup = prepareMenu(fullscreen ? 0 : 1);
 			popup.setWidth(Math.min(displayWidth, displayHeight) / 2);
 			popup.setHeight(ViewGroup.LayoutParams.WRAP_CONTENT);
-			int x = (int) (displayWidth - bounds.right);
-			int y = (int) (displayHeight - bounds.top);
-			popup.showAtLocation(overlayView, Gravity.RIGHT | Gravity.BOTTOM, x, y);
+			int[] position = new int[2];
+			if (innerView != null) innerView.getLocationInWindow(position);
+			View window = ContextHolder.getActivity().getWindow().getDecorView();
+			int x = Math.max(0, Math.min(window.getWidth() - popup.getWidth(),
+					position[0] + (int) bounds.right - popup.getWidth()));
+			int y = Math.max(0, Math.min(window.getHeight(),
+					window.getHeight() - position[1] - (int) bounds.top));
+			popup.showAtLocation(overlayView, Gravity.LEFT | Gravity.BOTTOM, x, y);
 		}
 
 		@Override
@@ -1334,7 +1417,7 @@ public abstract class Canvas extends Displayable {
 			float right;
 			float bottom;
 			VirtualKeyboard vk = ContextHolder.getVk();
-			if (vk != null && vk.isPhone()) {
+			if (!hostViewportOverride && vk != null && vk.isPhone()) {
 				float vkTop = displayHeight - vk.getPhoneKeyboardHeight(displayWidth, displayHeight) - 1;
 				if (onWidth < displayWidth / 2.0f || onWidth > displayWidth) {
 					textScale = 1.0f;

@@ -9,14 +9,16 @@ import android.util.SparseIntArray;
 import android.util.SparseArray;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.FrameLayout;
 import org.json.*;
 import java.io.*;
 import java.util.ArrayList;
 
-/** A permanent handset, with a single LCD viewport shared by host and guest UI. */
+/** Optional handset frame and per-game viewport shared by native and Java hosts. */
 public class PhoneShellLayout extends FrameLayout {
     public interface KeyListener { void onKey(int code, boolean down); }
+    public interface ViewportEditListener { void onViewportEditChanged(boolean editing); }
     private static final LruCache<String,Bitmap> CACHE=new LruCache<String,Bitmap>(48*1024*1024){
         @Override protected int sizeOf(String key,Bitmap value){return value.getAllocationByteCount();}
     };
@@ -90,15 +92,82 @@ public class PhoneShellLayout extends FrameLayout {
     private String orientationMode;
     private float sx=1,sy=1,ox,oy,contentScale=1;
     private KeyListener listener;
+    private boolean frameEnabled;
+    private boolean viewportEditing;
+    private String gameLayoutKey;
+    private GameViewportStore viewportStore;
+    private ViewportGeometry.Rect viewport;
+    private ViewportGeometry.Rect editStart;
+    private ViewportEditListener viewportEditListener;
+    private View viewportTarget;
+    private int editPointerId=-1;
+    private int editMode;
+    private float editDownX, editDownY;
+    private static final int EDIT_MOVE=1, EDIT_LEFT=2, EDIT_TOP=4, EDIT_RIGHT=8, EDIT_BOTTOM=16;
+    private final Paint viewportPaint=new Paint(Paint.ANTI_ALIAS_FLAG);
 
     public PhoneShellLayout(Context c){this(c,null);}
     public PhoneShellLayout(Context c,AttributeSet attrs){
         super(c,attrs);setWillNotDraw(false);setClipChildren(true);setClipToPadding(true);
+        frameEnabled=com.github.eka2l1.settings.AppDataStore.getAndroidStore()
+                .getBoolean("phone-frame-enabled",false);
         orientationMode=com.github.eka2l1.settings.AppDataStore.getAndroidStore()
                 .getString("phone-orientation","auto");
         load();
     }
     public PhoneModel getModel(){return model;}
+    public boolean isFrameEnabled(){return frameEnabled;}
+    public void setFrameEnabled(boolean value){
+        if(frameEnabled==value)return;
+        finishViewportEditor(true);
+        releaseKeys(); frameEnabled=value;
+        requestLayout(); invalidate();
+    }
+    public void setViewportEditListener(ViewportEditListener value){viewportEditListener=value;}
+    public boolean isViewportEditing(){return viewportEditing;}
+    public boolean hasViewportLayout(){return viewport!=null || viewportEditing;}
+    public void setViewportTarget(View target){viewportTarget=target;requestLayout();}
+    public void setGameLayoutKey(String key,long ignoredUid){setGameLayoutKey(key);}
+    public void setGameLayoutKey(String key){
+        finishViewportEditor(true);
+        if(key==null||key.trim().length()==0){gameLayoutKey=null;viewportStore=null;viewport=null;requestGameLayout();return;}
+        gameLayoutKey=key; viewportStore=GameViewportStore.forKey(key);
+        viewport=viewportStore.read(); requestGameLayout();
+    }
+    public void showViewportEditor(){
+        if(frameEnabled||gameLayoutKey==null||gameLayoutKey.trim().length()==0)return;
+        if(viewportEditing)return;
+        if(viewport==null)viewport=initialViewport();
+        viewportEditing=true; releaseKeys(); applyViewport(); invalidate();
+        if(viewportEditListener!=null)viewportEditListener.onViewportEditChanged(true);
+    }
+    private ViewportGeometry.Rect initialViewport(){
+        RectF area=viewportArea();
+        View surface=gameSurface();
+        float aspect=area.width()/Math.max(1,area.height());
+        if(surface!=null&&surface.getWidth()>0&&surface.getHeight()>0)aspect=(float)surface.getWidth()/surface.getHeight();
+        return ViewportGeometry.fitInside(aspect/(area.width()/Math.max(1,area.height())),.86f);
+    }
+    public void finishViewportEditor(boolean save){
+        if(!viewportEditing)return;
+        if(save&&viewportStore!=null&&viewport!=null)viewportStore.write(viewport);
+        if(!save&&viewportStore!=null)viewport=viewportStore.read();
+        viewportEditing=false; editStart=null; editPointerId=-1;editMode=0;requestGameLayout(); applyViewport();
+        if(viewportEditListener!=null)viewportEditListener.onViewportEditChanged(false);
+    }
+    public void resetViewportLayout(){
+        boolean wasEditing=viewportEditing;
+        if(viewportStore!=null)viewportStore.clear();
+        viewport=null;viewportEditing=false;editStart=null;editPointerId=-1;editMode=0;
+        requestGameLayout();
+        if(wasEditing&&viewportEditListener!=null)viewportEditListener.onViewportEditChanged(false);
+    }
+    private static View findGameSurface(View root){
+        if(root.getId()==com.github.eka2l1.R.id.surface_view)return root;
+        if(root instanceof android.view.ViewGroup){android.view.ViewGroup group=(android.view.ViewGroup)root;
+            for(int i=0;i<group.getChildCount();i++){View found=findGameSurface(group.getChildAt(i));if(found!=null)return found;}}
+        return null;
+    }
     public void setNgageGame(boolean value){ngageGame=value;}
     public void setScaledUi(boolean value){scaledUi=value;requestLayout();}
     public void setKeyListener(KeyListener value){releaseKeys();listener=value;}
@@ -149,6 +218,11 @@ public class PhoneShellLayout extends FrameLayout {
     @Override protected void onMeasure(int ws,int hs){
         int w=MeasureSpec.getSize(ws),h=MeasureSpec.getSize(hs);setMeasuredDimension(w,h);
         PhoneModel next=family.oriented(isLandscape());if(next!=model){releaseKeys();model=next;load();}
+        if(!frameEnabled){
+            sx=sy=1;ox=oy=0;lcd.set(0,0,w,h);contentScale=1;
+            for(int i=0;i<getChildCount();i++)getChildAt(i).measure(MeasureSpec.makeMeasureSpec(w,MeasureSpec.EXACTLY),MeasureSpec.makeMeasureSpec(h,MeasureSpec.EXACTLY));
+            return;
+        }
         sx=sy=Math.max(w/model.width,h/model.height);
         ox=(w-model.width*sx)/2;oy=(h-model.height*sy)/2;
         lcd.set(ox+model.screen.left*sx,oy+model.screen.top*sy,ox+model.screen.right*sx,oy+model.screen.bottom*sy);
@@ -160,12 +234,72 @@ public class PhoneShellLayout extends FrameLayout {
         for(int i=0;i<getChildCount();i++){View child=getChildAt(i);
             child.layout(Math.round(lcd.left),Math.round(lcd.top),Math.round(lcd.left)+child.getMeasuredWidth(),Math.round(lcd.top)+child.getMeasuredHeight());
             child.setPivotX(0);child.setPivotY(0);child.setScaleX(contentScale);child.setScaleY(contentScale);
+            child.setTranslationX(0);child.setTranslationY(0);
             child.setClipBounds(new Rect(0,0,child.getMeasuredWidth(),child.getMeasuredHeight()));
         }
+        applyViewport();
         if(changed&&getContext() instanceof Activity)post(()->PhoneDialogs.refit((Activity)getContext()));
     }
+    private View gameSurface(){return viewportTarget!=null?viewportTarget:findGameSurface(this);}
+    private void requestGameLayout(){
+        View surface=gameSurface();
+        if(surface!=null)surface.requestLayout();
+        requestLayout();invalidate();
+    }
+    private RectF viewportArea(){
+        float top=0;
+        View root=getChildCount()>0?getChildAt(0):this;
+        View toolbar=root.findViewById(com.github.eka2l1.R.id.toolbar);
+        if(toolbar==null)toolbar=root.findViewById(com.github.eka2l1.R.id.phone_toolbar);
+        if(toolbar!=null&&toolbar.getVisibility()==VISIBLE){
+            int[] toolbarPosition=new int[2],shellPosition=new int[2];
+            toolbar.getLocationOnScreen(toolbarPosition);getLocationOnScreen(shellPosition);
+            top=Math.max(0,Math.min(getHeight(),toolbarPosition[1]-shellPosition[1]+toolbar.getHeight()));
+        }
+        return new RectF(0,top,Math.max(1,getWidth()),Math.max(top+1,getHeight()));
+    }
+    private void applyViewport(){
+        if(frameEnabled||viewport==null||getWidth()<=0||getHeight()<=0)return;
+        View surface=gameSurface();
+        if(surface==null||!(surface.getParent() instanceof ViewGroup))return;
+        RectF target=viewportPixels();
+        int width=Math.max(1,Math.round(target.width())),height=Math.max(1,Math.round(target.height()));
+        ViewGroup parent=(ViewGroup)surface.getParent();int[] pp=new int[2],sp=new int[2];
+        parent.getLocationOnScreen(pp);getLocationOnScreen(sp);
+        int left=Math.round(target.left-(pp[0]-sp[0])),top=Math.round(target.top-(pp[1]-sp[1]));
+        surface.measure(MeasureSpec.makeMeasureSpec(width,MeasureSpec.EXACTLY),MeasureSpec.makeMeasureSpec(height,MeasureSpec.EXACTLY));
+        surface.layout(left,top,left+width,top+height);
+    }
+    private RectF viewportPixels(){
+        if(viewport==null)return new RectF();
+        RectF area=viewportArea();
+        return new RectF(area.left+viewport.left*area.width(),area.top+viewport.top*area.height(),
+                area.left+viewport.right*area.width(),area.top+viewport.bottom*area.height());
+    }
+    @Override protected void dispatchDraw(Canvas canvas){
+        super.dispatchDraw(canvas);
+        if(!viewportEditing||viewport==null)return;
+        RectF r=viewportPixels();float density=getResources().getDisplayMetrics().density;
+        canvas.drawColor(0x99000000);
+        viewportPaint.setStyle(Paint.Style.FILL);viewportPaint.setColor(0x22000000);canvas.drawRect(r,viewportPaint);
+        viewportPaint.setStyle(Paint.Style.STROKE);viewportPaint.setStrokeWidth(2*density);viewportPaint.setColor(0xff29b6f6);canvas.drawRect(r,viewportPaint);
+        viewportPaint.setStyle(Paint.Style.FILL);viewportPaint.setColor(0xffffffff);
+        float handle=14*density;
+        for(float x:new float[]{r.left,r.right})for(float y:new float[]{r.top,r.bottom})canvas.drawCircle(x,y,handle*.55f,viewportPaint);
+        canvas.drawRect(r.left+handle,r.top-handle*.55f,r.right-handle,r.top+handle*.55f,viewportPaint);
+        canvas.drawRect(r.left+handle,r.bottom-handle*.55f,r.right-handle,r.bottom+handle*.55f,viewportPaint);
+        viewportPaint.setColor(0xff123047);viewportPaint.setTextSize(14*density);viewportPaint.setTextAlign(Paint.Align.CENTER);
+        float barH=48*density,barY=getHeight()-barH;
+        canvas.drawRect(0,barY,getWidth(),getHeight(),viewportPaint);
+        viewportPaint.setColor(0xffffffff);
+        canvas.drawText(getContext().getString(com.github.eka2l1.R.string.game_viewport_reset),getWidth()*.2f,barY+barH*.63f,viewportPaint);
+        canvas.drawText(getContext().getString(android.R.string.cancel),getWidth()*.5f,barY+barH*.63f,viewportPaint);
+        canvas.drawText(getContext().getString(com.github.eka2l1.R.string.game_viewport_save),getWidth()*.8f,barY+barH*.63f,viewportPaint);
+    }
     @Override protected void onDraw(Canvas c){
-        super.onDraw(c);c.save();c.translate(ox,oy);c.scale(sx,sy);
+        super.onDraw(c);
+        if(!frameEnabled)return;
+        c.save();c.translate(ox,oy);c.scale(sx,sy);
         if(model==PhoneModel.N8_LANDSCAPE){c.translate(850,0);c.rotate(90);c.drawBitmap(chassis,null,new RectF(0,0,430,850),paint);}
         else if(model==PhoneModel.N5320_LANDSCAPE){c.translate(932,0);c.rotate(90);c.drawBitmap(chassis,null,new RectF(0,0,430,932),paint);}
         else if(model==PhoneModel.ULTRA_LANDSCAPE){c.translate(932,0);c.rotate(90);c.drawBitmap(chassis,null,new RectF(0,0,430,932),paint);}
@@ -230,7 +364,54 @@ public class PhoneShellLayout extends FrameLayout {
         float dx=(p.x-navigation.cx)/(navigation.hitBounds.width()/2),dy=(p.y-navigation.cy)/(navigation.hitBounds.height()/2);
         return dx*dx+dy*dy<=1.08f;
     }
-    @Override public boolean onInterceptTouchEvent(MotionEvent e){return e.getActionMasked()==MotionEvent.ACTION_DOWN&&(hit(e.getX(),e.getY())>=0||navigationHit(local(e.getX(),e.getY())));}
+    @Override public boolean onInterceptTouchEvent(MotionEvent e){
+        if(viewportEditing)return true;
+        if(!frameEnabled)return false;
+        return e.getActionMasked()==MotionEvent.ACTION_DOWN&&(hit(e.getX(),e.getY())>=0||navigationHit(local(e.getX(),e.getY())));
+    }
+    private int viewportEditHit(float x,float y){
+        RectF r=viewportPixels();float d=24*getResources().getDisplayMetrics().density;
+        float bar=48*getResources().getDisplayMetrics().density;
+        if(y>=getHeight()-bar)return 100;
+        if(Math.abs(x-r.left)<=d&&Math.abs(y-r.top)<=d)return EDIT_LEFT|EDIT_TOP;
+        if(Math.abs(x-r.right)<=d&&Math.abs(y-r.top)<=d)return EDIT_RIGHT|EDIT_TOP;
+        if(Math.abs(x-r.left)<=d&&Math.abs(y-r.bottom)<=d)return EDIT_LEFT|EDIT_BOTTOM;
+        if(Math.abs(x-r.right)<=d&&Math.abs(y-r.bottom)<=d)return EDIT_RIGHT|EDIT_BOTTOM;
+        if(Math.abs(y-r.top)<=d&&x>=r.left&&x<=r.right)return EDIT_TOP;
+        if(Math.abs(y-r.bottom)<=d&&x>=r.left&&x<=r.right)return EDIT_BOTTOM;
+        if(Math.abs(x-r.left)<=d&&y>=r.top&&y<=r.bottom)return EDIT_LEFT;
+        if(Math.abs(x-r.right)<=d&&y>=r.top&&y<=r.bottom)return EDIT_RIGHT;
+        if(r.contains(x,y))return EDIT_MOVE;
+        return EDIT_MOVE;
+    }
+    @Override public boolean onTouchEvent(MotionEvent e){
+        if(viewportEditing){
+            int action=e.getActionMasked();
+            if(action==MotionEvent.ACTION_DOWN){
+                editPointerId=e.getPointerId(0);float x=e.getX(),y=e.getY();
+                float bar=48*getResources().getDisplayMetrics().density;
+                if(y>=getHeight()-bar){int choice=Math.min(2,(int)(x/Math.max(1,getWidth())*3));
+                    if(choice==0)resetViewportLayout();else finishViewportEditor(choice==2);return true;}
+                editMode=viewportEditHit(x,y);editDownX=x;editDownY=y;editStart=viewport;return true;
+            }
+            int index=e.findPointerIndex(editPointerId);
+            if(action==MotionEvent.ACTION_MOVE&&editStart!=null&&index>=0){
+                float dx=(e.getX(index)-editDownX)/Math.max(1,getWidth());
+                float dy=(e.getY(index)-editDownY)/Math.max(1,viewportArea().height());
+                if(editMode==EDIT_MOVE)viewport=ViewportGeometry.move(editStart,dx,dy,.12f,.12f);
+                else viewport=ViewportGeometry.resize(editStart,dx,dy,(editMode&EDIT_LEFT)!=0,(editMode&EDIT_TOP)!=0,
+                        (editMode&EDIT_RIGHT)!=0,(editMode&EDIT_BOTTOM)!=0,.12f,.12f);
+                applyViewport();invalidate();return true;
+            }
+            if(action==MotionEvent.ACTION_UP||action==MotionEvent.ACTION_CANCEL
+                    ||(action==MotionEvent.ACTION_POINTER_UP&&e.getPointerId(e.getActionIndex())==editPointerId)){
+                editStart=null;editMode=0;editPointerId=-1;return true;
+            }
+            return true;
+        }
+        if(!frameEnabled)return false;
+        return handlePhoneTouch(e);
+    }
     private void emit(int code,boolean down){if(!PhoneDialogs.key(getContext(),code,down)&&listener!=null)listener.onKey(code,down);}
     private void emitKey(int index,boolean down){
         Key key=keys.get(index);
@@ -285,7 +466,7 @@ public class PhoneShellLayout extends FrameLayout {
         }else if(!touch.drag&&navigation.confirm){navigationPointer(id,167);}
         else navigationPointer(id);
     }
-    @Override public boolean onTouchEvent(MotionEvent e){
+    private boolean handlePhoneTouch(MotionEvent e){
         int action=e.getActionMasked(),i=e.getActionIndex();
         if(action==MotionEvent.ACTION_CANCEL){releaseKeys();return true;}
         if(action==MotionEvent.ACTION_DOWN||action==MotionEvent.ACTION_POINTER_DOWN){
@@ -312,6 +493,10 @@ public class PhoneShellLayout extends FrameLayout {
     }
     @Override public boolean performClick(){super.performClick();return true;}
     public void releaseKeys(){while(pointers.size()>0)pointer(pointers.keyAt(0));while(navigationPointers.size()>0)navigationPointer(navigationPointers.keyAt(0));navigationTouches.clear();invalidate();}
+    @Override protected void onSizeChanged(int w,int h,int oldw,int oldh){
+        super.onSizeChanged(w,h,oldw,oldh);
+        if(w!=oldw||h!=oldh){releaseKeys();editPointerId=-1;editStart=null;editMode=0;}
+    }
     @Override protected void onDetachedFromWindow(){releaseKeys();super.onDetachedFromWindow();}
     @Override protected void onWindowVisibilityChanged(int visibility){super.onWindowVisibilityChanged(visibility);if(visibility!=VISIBLE)releaseKeys();}
     @Override public void onWindowFocusChanged(boolean focused){super.onWindowFocusChanged(focused);if(!focused)releaseKeys();}

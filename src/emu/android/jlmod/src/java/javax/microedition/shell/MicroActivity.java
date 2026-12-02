@@ -49,6 +49,9 @@ import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.SeekBar;
+import android.view.ViewGroup;
+import javax.microedition.lcdui.overlay.OverlayView;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -97,6 +100,12 @@ import ru.playsoftware.j2meloader.util.LogUtils;
 public class MicroActivity extends AppCompatActivity {
 	private static final int MENU_PHONE_MODEL = 0x10000101;
 	private static final int MENU_PHONE_ORIENTATION = 0x10000102;
+	private static final int MENU_VIEWPORT_EDIT = 0x10000103;
+	private static final int MENU_PHONE_FRAME = 0x10000104;
+	private static final int MENU_CONTROLS_EDIT = 0x10000105;
+	private static final int MENU_CONTROLS_NAVIGATION = 0x10000106;
+	private static final int MENU_CONTROLS_OPACITY = 0x10000107;
+	private static final int MENU_CONTROLS_FINISH = 0x10000108;
 	private static final int ORIENTATION_DEFAULT = 0;
 	private static final int ORIENTATION_AUTO = 1;
 	private static final int ORIENTATION_PORTRAIT = 2;
@@ -112,6 +121,10 @@ public class MicroActivity extends AppCompatActivity {
 	private String appPath;
 	private JlmodActivityMicroBinding binding;
 	private FrameLayout phoneShell;
+	private OverlayView controlsOverlay;
+	private VirtualKeyboard ownedKeyboard;
+	private final boolean embeddedHost = detectEmbeddedHost();
+	private boolean hostControlsHidden;
 
 	@Override
 	public void onCreate(Bundle savedInstanceState) {
@@ -124,7 +137,24 @@ public class MicroActivity extends AppCompatActivity {
 		ContextHolder.setCurrentActivity(this);
 		binding = JlmodActivityMicroBinding.inflate(getLayoutInflater());
 		phoneShell = createPhoneShell();
-		setContentView(phoneShell);
+		if (isEmbeddedInEka2l1()) {
+			FrameLayout root = new FrameLayout(this);
+			root.addView(phoneShell, new FrameLayout.LayoutParams(-1, -1));
+			controlsOverlay = new OverlayView(this, null);
+			root.addView(controlsOverlay, new FrameLayout.LayoutParams(-1, -1));
+			controlsOverlay.setOnTouchListener((view, event) -> current instanceof Canvas
+					&& ((Canvas) current).dispatchControlTouch(view, event));
+			controlsOverlay.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob) -> {
+				if (current instanceof Canvas && (l != ol || t != ot || r != or || b != ob)) {
+					((Canvas) current).cancelPointerInput();
+					((Canvas) current).refreshControlLayout();
+				}
+			});
+			setContentView(root);
+		} else {
+			controlsOverlay = binding.overlay;
+			setContentView(phoneShell);
+		}
 		setSupportActionBar(binding.toolbar);
 		setVolumeControlStream(AudioManager.STREAM_MUSIC);
 		SharedPreferences sp = PreferenceManager.getDefaultSharedPreferences(getApplicationContext());
@@ -159,9 +189,8 @@ public class MicroActivity extends AppCompatActivity {
 			finish();
 			return;
 		}
+		setPhoneGameLayoutKey(microLoader.getOrientation());
 		microLoader.applyConfiguration();
-		// EKA2L1's phone shell supplies the physical keypad and navigation pad.
-		ContextHolder.setVk(null);
 		SkinLayer skinLayer = SkinLayer.getInstance();
 		if (skinLayer != null) {
 			binding.overlay.addLayer(skinLayer);
@@ -178,10 +207,11 @@ public class MicroActivity extends AppCompatActivity {
 			}
 		}
 		VirtualKeyboard vk = ContextHolder.getVk();
+		ownedKeyboard = vk;
 		int orientation = microLoader.getOrientation();
 		if (vk != null) {
-			vk.setView(binding.overlay);
-			binding.overlay.addLayer(vk);
+			vk.setView(controlsOverlay);
+			controlsOverlay.addLayer(vk);
 			if (vk.isPhone()) {
 				orientation = ORIENTATION_PORTRAIT;
 			}
@@ -189,13 +219,20 @@ public class MicroActivity extends AppCompatActivity {
 		if (!hostOrientationControlled) {
 			setOrientation(orientation);
 		}
+		binding.displayableContainer.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob) -> {
+			if (l != ol || t != ot || r != or || b != ob) {
+				cancelGamePointers();
+				updateGamePresentation();
+			}
+		});
 		menuKey = microLoader.getMenuKeyCode();
 		inputMethodManager = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
 
 		getOnBackPressedDispatcher().addCallback(new OnBackPressedCallback(true) {
 			@Override
 			public void handleOnBackPressed() {
-				// Intentionally overridden by empty due to support for back-key remapping.
+				// Gesture navigation must keep the host menu reachable when no toolbar is shown.
+				if (embeddedHost) openOptionsMenu();
 			}
 		});
 		loadMIDlet();
@@ -210,7 +247,11 @@ public class MicroActivity extends AppCompatActivity {
 		try {
 			Class<?> modelClass = Class.forName("com.github.eka2l1.phone.PhoneModel");
 			modelClass.getMethod("applyOrientation", android.app.Activity.class).invoke(null, this);
-			return true;
+			Class<?> storeClass = Class.forName("com.github.eka2l1.settings.AppDataStore");
+			Object store = storeClass.getMethod("getAndroidStore").invoke(null);
+			String choice = (String) storeClass.getMethod("getString", String.class, String.class)
+					.invoke(store, "phone-orientation", "auto");
+			return isHostFrameEnabled() || !"auto".equals(choice);
 		} catch (ReflectiveOperationException | LinkageError e) {
 			return false;
 		}
@@ -219,7 +260,7 @@ public class MicroActivity extends AppCompatActivity {
 	/**
 	 * The JL-Mod Android library is intentionally standalone at compile time. When
 	 * embedded in EKA2L1, attach its shared handset shell through this small runtime
-	 * bridge so both Symbian and Java games use the same photographed phone UI.
+	 * bridge so native and Java games share the optional frame and viewport editor.
 	 */
 	private FrameLayout createPhoneShell() {
 		try {
@@ -228,13 +269,19 @@ public class MicroActivity extends AppCompatActivity {
 			Class<?> storeClass = Class.forName("com.github.eka2l1.settings.AppDataStore");
 			Object store = storeClass.getMethod("getAndroidStore").invoke(null);
 			String modelName = (String) storeClass.getMethod("getString", String.class, String.class)
-					.invoke(store, "phone-shell", "N73");
+					.invoke(store, "phone-shell", "ULTRA");
 			Object model = modelClass.getMethod("parse", String.class).invoke(null,
 					modelName);
 			FrameLayout shell = (FrameLayout) shellClass.getConstructor(android.content.Context.class).newInstance(this);
 			int shellId = getResources().getIdentifier("phone_shell", "id", getPackageName());
 			if (shellId != 0) shell.setId(shellId);
 			shellClass.getMethod("setModel", modelClass).invoke(shell, model);
+			try {
+				Class<?> phoneUi = Class.forName("com.github.eka2l1.phone.PhoneUi");
+				boolean frameEnabled = (Boolean) phoneUi.getMethod("isFrameEnabled").invoke(null);
+				shellClass.getMethod("setFrameEnabled", boolean.class).invoke(shell, frameEnabled);
+			} catch (ReflectiveOperationException | LinkageError ignored) {
+			}
 			Class<?> listenerClass = Class.forName("com.github.eka2l1.phone.PhoneShellLayout$KeyListener");
 			Object listener = java.lang.reflect.Proxy.newProxyInstance(listenerClass.getClassLoader(),
 					new Class<?>[]{listenerClass}, (proxy, method, args) -> {
@@ -249,6 +296,25 @@ public class MicroActivity extends AppCompatActivity {
 					});
 			shellClass.getMethod("setKeyListener", listenerClass).invoke(shell, listener);
 			shell.addView(binding.getRoot());
+			try {
+				shellClass.getMethod("setViewportTarget", View.class).invoke(shell, binding.displayableContainer);
+				Class<?> editListenerClass = Class.forName("com.github.eka2l1.phone.PhoneShellLayout$ViewportEditListener");
+				Object editListener = java.lang.reflect.Proxy.newProxyInstance(editListenerClass.getClassLoader(),
+						new Class<?>[]{editListenerClass}, (proxy, method, args) -> {
+							if (method.getName().equals("onViewportEditChanged")) {
+								boolean editing = (Boolean) args[0];
+								runOnUiThread(() -> {
+									cancelGamePointers();
+									if (editing && ownedKeyboard != null && ownedKeyboard.getLayoutEditMode() != VirtualKeyboard.LAYOUT_EOF) ownedKeyboard.finishControlEditor();
+									updateGamePresentation();
+								});
+							}
+							return null;
+						});
+				shellClass.getMethod("setViewportEditListener", editListenerClass).invoke(shell, editListener);
+			} catch (ReflectiveOperationException | LinkageError ignored) {
+				// Older host versions keep the unmodified JL-Mod layout.
+			}
 			return shell;
 		} catch (ReflectiveOperationException e) {
 			if (isEmbeddedInEka2l1()) {
@@ -259,6 +325,143 @@ public class MicroActivity extends AppCompatActivity {
 			shell.addView(binding.getRoot());
 			return shell;
 		}
+	}
+
+	private void setPhoneGameLayoutKey(int orientation) {
+		if (phoneShell == null || appPath == null) return;
+		try {
+			phoneShell.getClass().getMethod("setGameLayoutKey", String.class).invoke(phoneShell,
+					"jlmod:" + new File(appPath).getAbsolutePath() + ":" + orientation);
+		} catch (ReflectiveOperationException | LinkageError ignored) {
+			// Standalone JL-Mod and older host builds retain their profile layout.
+		}
+	}
+
+	private void editGameViewport() {
+		if (phoneShell == null || !(current instanceof Canvas)) return;
+		try {
+			phoneShell.getClass().getMethod("showViewportEditor").invoke(phoneShell);
+		} catch (ReflectiveOperationException | LinkageError ignored) {
+			Toast.makeText(this, "当前宿主不支持游戏画面编辑", Toast.LENGTH_SHORT).show();
+		}
+	}
+
+	private void choosePhoneFrameMode() {
+		try {
+			Class<?> phoneUi = Class.forName("com.github.eka2l1.phone.PhoneUi");
+			phoneUi.getMethod("chooseFrameMode", android.app.Activity.class, Runnable.class)
+					.invoke(null, this, (Runnable) () -> {
+						try {
+							boolean enabled = (Boolean) phoneUi.getMethod("isFrameEnabled").invoke(null);
+							phoneShell.getClass().getMethod("setFrameEnabled", boolean.class).invoke(phoneShell, enabled);
+							if (enabled && ownedKeyboard != null && ownedKeyboard.getLayoutEditMode() != VirtualKeyboard.LAYOUT_EOF)
+								ownedKeyboard.finishControlEditor();
+							updateGamePresentation();
+						} catch (ReflectiveOperationException | LinkageError ignored) {
+						}
+					});
+		} catch (ReflectiveOperationException | LinkageError ignored) {
+		}
+	}
+
+	private boolean isHostFrameEnabled() {
+		try {
+			return (Boolean) Class.forName("com.github.eka2l1.phone.PhoneUi")
+					.getMethod("isFrameEnabled").invoke(null);
+		} catch (ReflectiveOperationException | LinkageError ignored) { return false; }
+	}
+
+	private boolean shellFlag(String method) {
+		try { return (Boolean) phoneShell.getClass().getMethod(method).invoke(phoneShell); }
+		catch (ReflectiveOperationException | LinkageError ignored) { return false; }
+	}
+
+	/** Separate full-window keys from the movable game Surface and its own layers. */
+	public OverlayView getControlsOverlay() {
+		return embeddedHost && hostControlsHidden ? null : controlsOverlay;
+	}
+
+	public void cancelGamePointers() {
+		if (current instanceof Canvas) ((Canvas) current).cancelPointerInput();
+		if (ownedKeyboard != null) ownedKeyboard.cancel();
+	}
+
+	private void updateGamePresentation() {
+		boolean canvas = current instanceof Canvas;
+		boolean editing = shellFlag("isViewportEditing");
+		hostControlsHidden = editing || isHostFrameEnabled();
+		boolean keys = canvas && !hostControlsHidden;
+		if (controlsOverlay != null && controlsOverlay != binding.overlay) {
+			controlsOverlay.setVisibility(keys ? View.VISIBLE : View.GONE);
+			controlsOverlay.setVisibility(keys);
+		}
+		if (canvas) {
+			Canvas game = (Canvas) current;
+			game.setHostViewportOverride(!isHostFrameEnabled() && shellFlag("hasViewportLayout"));
+			game.refreshControlLayout();
+		}
+		invalidateOptionsMenu();
+	}
+
+	private String hostLabel(String name, String fallback) {
+		int id = getResources().getIdentifier(name, "string", getPackageName());
+		return id == 0 ? fallback : getString(id);
+	}
+
+	private void editControls() {
+		cancelGamePointers();
+		try { phoneShell.getClass().getMethod("finishViewportEditor", boolean.class).invoke(phoneShell, true); }
+		catch (ReflectiveOperationException | LinkageError ignored) { }
+		VirtualKeyboard vk = ContextHolder.getVk();
+		if (vk == null && current instanceof Canvas) {
+			microLoader.params.showKeyboard = true;
+			vk = new VirtualKeyboard(microLoader.params);
+			ContextHolder.setVk(vk);
+			ownedKeyboard = vk;
+			vk.setView(controlsOverlay);
+			controlsOverlay.addLayer(vk);
+			((Canvas) current).attachVirtualKeyboard(vk);
+			if (!ru.playsoftware.j2meloader.config.ProfilesManager.saveConfig(microLoader.params))
+				Toast.makeText(this, R.string.jlmod_error, Toast.LENGTH_SHORT).show();
+		}
+		if (vk != null) vk.showControlEditor();
+		updateGamePresentation();
+	}
+
+	private void chooseNavigation() {
+		VirtualKeyboard vk = ContextHolder.getVk();
+		if (vk == null) return;
+		new AlertDialog.Builder(this).setTitle(hostLabel("controls_navigation", "方向控制"))
+				.setSingleChoiceItems(new String[]{hostLabel("controls_dpad", "八方向十字键"),
+						hostLabel("controls_joystick", "摇杆")}, vk.getNavigationMode(), (dialog, which) -> {
+					vk.setNavigationMode(which);
+					vk.onLayoutChanged(VirtualKeyboard.TYPE_CUSTOM);
+					dialog.dismiss();
+				}).setNegativeButton(android.R.string.cancel, null).show();
+	}
+
+	private void chooseControlsOpacity() {
+		VirtualKeyboard vk = ContextHolder.getVk();
+		if (vk == null) return;
+		int previous = vk.getAlpha();
+		boolean previousForceOpacity = microLoader.params.vkForceOpacity;
+		Runnable restoreOpacity = () -> {
+			vk.setAlpha(previous);
+			microLoader.params.vkForceOpacity = previousForceOpacity;
+			ru.playsoftware.j2meloader.config.ProfilesManager.saveConfig(microLoader.params);
+			if (controlsOverlay != null) controlsOverlay.postInvalidate();
+		};
+		SeekBar seek = new SeekBar(this);
+		seek.setMax(255); seek.setProgress(previous);
+		seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+			public void onProgressChanged(SeekBar bar, int value, boolean fromUser) { vk.setAlpha(value); }
+			public void onStartTrackingTouch(SeekBar bar) { }
+			public void onStopTrackingTouch(SeekBar bar) { }
+		});
+		new AlertDialog.Builder(this).setTitle(hostLabel("controls_opacity", "按键透明度"))
+				.setView(seek).setPositiveButton(android.R.string.ok, (d,w) -> vk.onLayoutChanged(VirtualKeyboard.TYPE_CUSTOM))
+				.setNegativeButton(android.R.string.cancel, (d,w) -> restoreOpacity.run())
+				.setOnCancelListener(d -> restoreOpacity.run()).show();
 	}
 
 	private int toAndroidKeyCode(int code) {
@@ -305,8 +508,20 @@ public class MicroActivity extends AppCompatActivity {
 
 	@Override
 	public void onPause() {
+		cancelGamePointers();
 		hideSoftInput();
 		super.onPause();
+	}
+
+	@Override
+	protected void onDestroy() {
+		cancelGamePointers();
+		if (ownedKeyboard != null) {
+			ownedKeyboard.dispose();
+			if (ContextHolder.getVk() == ownedKeyboard) ContextHolder.setVk(null);
+			ownedKeyboard = null;
+		}
+		super.onDestroy();
 	}
 
 	private void hideSoftInput() {
@@ -319,6 +534,7 @@ public class MicroActivity extends AppCompatActivity {
 	@Override
 	public void onWindowFocusChanged(boolean hasFocus) {
 		super.onWindowFocusChanged(hasFocus);
+		if (!hasFocus) cancelGamePointers();
 		if (hasFocus && Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT &&
 				(isEmbeddedInEka2l1() || current instanceof Canvas)) {
 			hideSystemUI();
@@ -472,6 +688,16 @@ public class MicroActivity extends AppCompatActivity {
 				Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT && current instanceof Canvas) {
 			showSystemUI();
 		}
+		cancelGamePointers();
+		if (isEmbeddedInEka2l1()) {
+			onPrepareOptionsMenu(binding.toolbar.getMenu());
+			try {
+				Class.forName("com.github.eka2l1.phone.PhoneUi")
+						.getMethod("showMenu", AppCompatActivity.class, Menu.class)
+						.invoke(null, this, binding.toolbar.getMenu());
+				return;
+			} catch (ReflectiveOperationException | LinkageError ignored) { }
+		}
 		super.openOptionsMenu();
 	}
 
@@ -519,6 +745,12 @@ public class MicroActivity extends AppCompatActivity {
 			menu.setGroupVisible(R.id.action_group_canvas, false);
 			menu.add(Menu.NONE, MENU_PHONE_MODEL, Menu.NONE, "机型");
 			menu.add(Menu.NONE, MENU_PHONE_ORIENTATION, Menu.NONE, "屏幕方向");
+			menu.add(Menu.NONE, MENU_PHONE_FRAME, Menu.NONE, hostLabel("frame_mode", "设备外观"));
+			menu.add(Menu.NONE, MENU_VIEWPORT_EDIT, Menu.NONE, hostLabel("viewport_edit", "调整游戏画面"));
+			menu.add(Menu.NONE, MENU_CONTROLS_EDIT, Menu.NONE, hostLabel("controls_edit", "调整虚拟按键"));
+			menu.add(Menu.NONE, MENU_CONTROLS_NAVIGATION, Menu.NONE, hostLabel("controls_navigation", "方向控制"));
+			menu.add(Menu.NONE, MENU_CONTROLS_OPACITY, Menu.NONE, hostLabel("controls_opacity", "按键透明度"));
+			menu.add(Menu.NONE, MENU_CONTROLS_FINISH, Menu.NONE, hostLabel("controls_finish", "完成按键编辑"));
 		}
 		if (ContextHolder.getVk() == null) {
 			MidletMenu.visible(menu, R.id.action_submenu_vk, false);
@@ -526,7 +758,9 @@ public class MicroActivity extends AppCompatActivity {
 		return true;
 	}
 
-	private boolean isEmbeddedInEka2l1() {
+	private boolean isEmbeddedInEka2l1() { return embeddedHost; }
+
+	private static boolean detectEmbeddedHost() {
 		try {
 			Class.forName("com.github.eka2l1.phone.PhoneModel");
 			return true;
@@ -540,8 +774,20 @@ public class MicroActivity extends AppCompatActivity {
 		MidletMenu.checked(menu, R.id.action_texture_dump, TextureResources.isDumpEnabled());
 		MidletMenu.checked(menu, R.id.action_texture_replace, TextureResources.isReplaceEnabled());
 		if (isEmbeddedInEka2l1()) {
-			menu.setGroupVisible(R.id.action_group_canvas, false);
-			MidletMenu.visible(menu, R.id.action_layout_edit_finish, false);
+			boolean canvas = current instanceof Canvas;
+			VirtualKeyboard vk = ContextHolder.getVk();
+			boolean keys = canvas && vk != null && !isHostFrameEnabled();
+			menu.setGroupVisible(R.id.action_group_canvas, canvas);
+			MidletMenu.visible(menu, R.id.action_submenu_vk, keys);
+			MidletMenu.visible(menu, MENU_VIEWPORT_EDIT, canvas && !isHostFrameEnabled());
+			MidletMenu.visible(menu, MENU_CONTROLS_EDIT, canvas && !isHostFrameEnabled());
+			MidletMenu.visible(menu, MENU_CONTROLS_NAVIGATION, keys);
+			MidletMenu.visible(menu, MENU_CONTROLS_OPACITY, keys);
+			MidletMenu.visible(menu, MENU_CONTROLS_FINISH, keys && vk.getLayoutEditMode() != VirtualKeyboard.LAYOUT_EOF);
+			MidletMenu.visible(menu, R.id.action_control_editor, false);
+			MidletMenu.visible(menu, R.id.action_navigation_mode, false);
+			MidletMenu.visible(menu, R.id.action_keyboard_alpha, false);
+			MidletMenu.visible(menu, R.id.action_layout_edit_finish, keys && vk.getLayoutEditMode() != VirtualKeyboard.LAYOUT_EOF);
 		} else if (current instanceof Canvas) {
 			menu.setGroupVisible(R.id.action_group_canvas, true);
 			VirtualKeyboard vk = ContextHolder.getVk();
@@ -565,6 +811,20 @@ public class MicroActivity extends AppCompatActivity {
 						android.app.Activity.class).invoke(null, this);
 			} catch (ReflectiveOperationException | LinkageError ignored) {
 			}
+		} else if (id == MENU_PHONE_FRAME) {
+			choosePhoneFrameMode();
+		} else if (id == MENU_VIEWPORT_EDIT) {
+			editGameViewport();
+		} else if (id == MENU_CONTROLS_EDIT) {
+			editControls();
+		} else if (id == MENU_CONTROLS_NAVIGATION) {
+			chooseNavigation();
+		} else if (id == MENU_CONTROLS_OPACITY) {
+			chooseControlsOpacity();
+		} else if (id == MENU_CONTROLS_FINISH) {
+			VirtualKeyboard vk = ContextHolder.getVk();
+			if (vk != null) vk.finishControlEditor();
+			invalidateOptionsMenu();
 		} else if (id == R.id.action_exit_midlet) {
 			showExitConfirmation();
 		} else if (id == R.id.action_save_log) {
@@ -683,16 +943,22 @@ public class MicroActivity extends AppCompatActivity {
 
 	private void handleVkOptions(int id) {
 		VirtualKeyboard vk = ContextHolder.getVk();
-		if (id == R.id.action_layout_edit_mode) {
+		if (id == R.id.action_control_editor) {
+			editControls();
+		} else if (id == R.id.action_navigation_mode) {
+			chooseNavigation();
+		} else if (id == R.id.action_keyboard_alpha) {
+			chooseControlsOpacity();
+		} else if (id == R.id.action_layout_edit_mode) {
 			vk.setLayoutEditMode(VirtualKeyboard.LAYOUT_KEYS);
 			Toast.makeText(this, R.string.jlmod_layout_edit_mode, Toast.LENGTH_SHORT).show();
 		} else if (id == R.id.action_layout_scale_mode) {
 			vk.setLayoutEditMode(VirtualKeyboard.LAYOUT_SCALES);
 			Toast.makeText(this, R.string.jlmod_layout_scale_mode, Toast.LENGTH_SHORT).show();
 		} else if (id == R.id.action_layout_edit_finish) {
-			vk.setLayoutEditMode(VirtualKeyboard.LAYOUT_EOF);
+			vk.finishControlEditor();
 			Toast.makeText(this, R.string.jlmod_layout_edit_finished, Toast.LENGTH_SHORT).show();
-			showSaveVkAlert(false);
+			invalidateOptionsMenu();
 		} else if (id == R.id.action_layout_switch) {
 			showSetLayoutDialog();
 		} else if (id == R.id.action_hide_buttons) {
@@ -786,11 +1052,8 @@ public class MicroActivity extends AppCompatActivity {
 				.setSingleChoiceItems(R.array.jlmod_PREF_VK_TYPE_ENTRIES, vk.getLayout(), null)
 				.setPositiveButton(android.R.string.ok, (d, w) -> {
 					vk.setLayout(((AlertDialog) d).getListView().getCheckedItemPosition());
-					if (vk.isPhone()) {
-						setOrientation(ORIENTATION_PORTRAIT);
-					} else {
-						setOrientation(microLoader.getOrientation());
-					}
+					if (!applyHostOrientation()) setOrientation(vk.isPhone()
+							? ORIENTATION_PORTRAIT : microLoader.getOrientation());
 				});
 		builder.show();
 	}
@@ -854,6 +1117,7 @@ public class MicroActivity extends AppCompatActivity {
 		@Override
 		public void process() {
 			closeOptionsMenu();
+			if (current instanceof Canvas) ((Canvas) current).cancelPointerInput();
 			if (current != null) {
 				current.clearDisplayableView();
 			}
@@ -881,9 +1145,12 @@ public class MicroActivity extends AppCompatActivity {
 			}
 			binding.overlay.setLocation(0, toolbarHeight);
 			binding.toolbar.setLayoutParams(layoutParams);
+			if (next instanceof Canvas) ((Canvas) next).setHostViewportOverride(
+					!isHostFrameEnabled() && shellFlag("hasViewportLayout"));
 			if (next != null) {
 				binding.displayableContainer.addView(next.getDisplayableView());
 			}
+			binding.displayableContainer.post(MicroActivity.this::updateGamePresentation);
 		}
 	}
 }

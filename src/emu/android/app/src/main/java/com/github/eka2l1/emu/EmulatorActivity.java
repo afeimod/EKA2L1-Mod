@@ -34,6 +34,7 @@ import android.graphics.RectF;
 import android.os.Build;
 import android.os.Bundle;
 import android.util.SparseIntArray;
+import android.util.AtomicFile;
 import android.view.Display;
 import android.view.KeyEvent;
 import android.view.Menu;
@@ -46,6 +47,7 @@ import android.view.View;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.SeekBar;
 import android.widget.Toast;
 
 import androidx.activity.result.ActivityResultLauncher;
@@ -121,6 +123,9 @@ public class EmulatorActivity extends AppCompatActivity {
     private ProfileModel params;
     private MenuItem actionScreenshot;
     private PhoneShellLayout phoneShell;
+    private boolean editingControls;
+    private int appliedScreenScale = -1;
+    private final Rect gameBounds = new Rect();
 
     @SuppressLint("ClickableViewAccessibility")
     @Override
@@ -148,6 +153,7 @@ public class EmulatorActivity extends AppCompatActivity {
         overlayView = findViewById(R.id.overlay);
         overlayView.setVisibility(View.GONE);
         phoneShell = findViewById(R.id.emulator_container);
+        phoneShell.setFrameEnabled(com.github.eka2l1.phone.PhoneUi.isFrameEnabled());
         phoneShell.setModel(PhoneModel.parse(intent.getStringExtra("phone_shell") != null
                 ? intent.getStringExtra("phone_shell") : AppDataStore.getAndroidStore().getString(PhoneModel.PREF, "ULTRA")));
         // The handset keys belong to the guest while an app is running. Android
@@ -213,12 +219,15 @@ public class EmulatorActivity extends AppCompatActivity {
         }
 
         surfaceView = findViewById(R.id.surface_view);
-        surfaceView.setZOrderOnTop(true);
+        surfaceView.setZOrderOnTop(false);
         ViewCallbacks callbacks = new ViewCallbacks(surfaceView);
         inputCallbacks = callbacks;
         surfaceView.setFocusableInTouchMode(true);
         surfaceView.setWillNotDraw(true);
         surfaceView.setOnTouchListener(callbacks);
+        overlayView.setOnTouchListener(callbacks);
+        overlayView.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> updateScreenSize());
+        surfaceView.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> updateScreenSize());
         surfaceView.setOnKeyListener(callbacks);
         surfaceView.getHolder().addCallback(callbacks);
         surfaceView.requestFocus();
@@ -258,12 +267,22 @@ public class EmulatorActivity extends AppCompatActivity {
         displayHeight = display.getHeight();
 
         androidToSymbian = (params.keyMappings != null) ? params.keyMappings : KeyMapper.getDefaultKeyMap();
+        setVirtualKeyboard(uidStr);
+        String layoutDevice = deviceCode != null ? deviceCode : Integer.toString(Emulator.getCurrentDevice());
+        phoneShell.setGameLayoutKey("native:" + uidStr + ":" + layoutDevice);
+        phoneShell.setViewportEditListener(editing -> {
+            if (inputCallbacks != null) inputCallbacks.releaseKeys();
+            if (editing) finishControlEdit();
+            overlayView.setVisibility(!com.github.eka2l1.phone.PhoneUi.isFrameEnabled() && !editing
+                    ? View.VISIBLE : View.GONE);
+            updateScreenSize();
+            invalidateOptionsMenu();
+        });
+        refreshGamePresentation();
 
         com.github.eka2l1.phone.PhoneUi.useDisplayCutout(this);
 
-        final boolean hasBackground = ProfilesManager.getBackgroundFile(configDir).exists();
-
-        Emulator.setScreenParams(0xff000000, 100, 1, 2, "", 0, true);
+        applyGameScreenParams();
     }
 
     @Override
@@ -378,7 +397,7 @@ public class EmulatorActivity extends AppCompatActivity {
         }
         if (launchTextureExtraction != null) {
             long[] result = launchTextureExtraction.getResult();
-            boolean validResult = result != null && result.length == Emulator.TEXTURE_SCAN_RESULT_LENGTH;
+            boolean validResult = result != null && result.length >= Emulator.TEXTURE_SCAN_RESULT_LENGTH;
             int status = validResult ? (int) result[Emulator.TEXTURE_SCAN_STATUS]
                     : Emulator.TEXTURE_SCAN_STATUS_ERROR;
             if (launchTextureExtraction.getFailure() != null
@@ -411,7 +430,20 @@ public class EmulatorActivity extends AppCompatActivity {
     }
 
     @Override
+    protected void onPause() {
+        if (inputCallbacks != null) inputCallbacks.releaseKeys();
+        if (phoneShell != null) phoneShell.releaseKeys();
+        super.onPause();
+    }
+
+    @Override
     protected void onDestroy() {
+        if (inputCallbacks != null) inputCallbacks.releaseKeys();
+        if (phoneShell != null) phoneShell.releaseKeys();
+        if (keyboard != null) {
+            if (!(keyboard instanceof FixedKeyboard)) keyboard.setLayoutEditMode(VirtualKeyboard.LAYOUT_EOF);
+            keyboard.dispose();
+        }
         stopLaunchTextureExtraction();
         super.onDestroy();
     }
@@ -440,7 +472,13 @@ public class EmulatorActivity extends AppCompatActivity {
     public boolean onCreateOptionsMenu(Menu menu) {
         MenuInflater inflater = getMenuInflater();
         inflater.inflate(R.menu.emulator, menu);
-        menu.add(0,R.id.action_phone_orientation,0,"屏幕方向");
+        menu.add(0, R.id.action_frame_mode, 0, R.string.frame_mode);
+        menu.add(0, R.id.action_viewport_edit, 1, R.string.viewport_edit);
+        menu.add(0, R.id.action_controls_edit, 2, R.string.controls_edit);
+        menu.add(0, R.id.action_controls_navigation, 3, R.string.controls_navigation);
+        menu.add(0, R.id.action_controls_opacity, 4, R.string.controls_opacity);
+        menu.add(0, R.id.action_controls_finish, 5, R.string.controls_finish);
+        menu.add(0,R.id.action_phone_orientation,6,"屏幕方向");
         menu.add(0,R.id.action_phone_keys,1,"机身按键映射");
         if (keyboard != null && !(keyboard instanceof FixedKeyboard)) {
             inflater.inflate(R.menu.emulator_keys, menu);
@@ -456,8 +494,34 @@ public class EmulatorActivity extends AppCompatActivity {
     }
 
     @Override
+    public boolean onPrepareOptionsMenu(Menu menu) {
+        boolean frameless = !com.github.eka2l1.phone.PhoneUi.isFrameEnabled();
+        for (int id : new int[]{R.id.action_viewport_edit, R.id.action_controls_edit,
+                R.id.action_controls_navigation, R.id.action_controls_opacity, R.id.action_controls_finish}) {
+            MenuItem item = menu.findItem(id);
+            if (item != null) item.setVisible(frameless);
+        }
+        return super.onPrepareOptionsMenu(menu);
+    }
+
+    @Override
     public boolean onOptionsItemSelected(@NonNull MenuItem item) {
         int id = item.getItemId();
+        if (id == R.id.action_frame_mode) {
+            finishControlEdit();
+            if (phoneShell.isViewportEditing()) phoneShell.finishViewportEditor(true);
+            com.github.eka2l1.phone.PhoneUi.chooseFrameMode(this, this::refreshGamePresentation);
+            return true;
+        }
+        if (id == R.id.action_viewport_edit) {
+            finishControlEdit();
+            phoneShell.showViewportEditor();
+            return true;
+        }
+        if (id == R.id.action_controls_edit) { beginControlEdit(VirtualKeyboard.LAYOUT_CONTROL_EDITOR); return true; }
+        if (id == R.id.action_controls_finish) { finishControlEdit(); return true; }
+        if (id == R.id.action_controls_navigation) { showNavigationDialog(); return true; }
+        if (id == R.id.action_controls_opacity) { showOpacityDialog(); return true; }
         if(id==R.id.action_phone_orientation){com.github.eka2l1.phone.PhoneUi.chooseOrientation(this);return true;}
         if(id==R.id.action_phone_keys){startActivity(new Intent(this, PhoneKeyMapActivity.class));return true;}
         if (id == R.id.action_exit) {
@@ -514,15 +578,15 @@ public class EmulatorActivity extends AppCompatActivity {
 
     private void handleVkOptions(int id) {
         if (id == R.id.action_layout_edit_mode) {
-            keyboard.setLayoutEditMode(VirtualKeyboard.LAYOUT_KEYS);
+            beginControlEdit(VirtualKeyboard.LAYOUT_KEYS);
             Toast.makeText(this, R.string.layout_edit_mode,
                     Toast.LENGTH_SHORT).show();
         } else if (id == R.id.action_layout_scale_mode) {
-            keyboard.setLayoutEditMode(VirtualKeyboard.LAYOUT_SCALES);
+            beginControlEdit(VirtualKeyboard.LAYOUT_SCALES);
             Toast.makeText(this, R.string.layout_scale_mode,
                     Toast.LENGTH_SHORT).show();
         } else if (id == R.id.action_layout_edit_finish) {
-            keyboard.setLayoutEditMode(VirtualKeyboard.LAYOUT_EOF);
+            finishControlEdit();
             Toast.makeText(this, R.string.layout_edit_finished,
                     Toast.LENGTH_SHORT).show();
         } else if (id == R.id.action_layout_switch) {
@@ -532,6 +596,96 @@ public class EmulatorActivity extends AppCompatActivity {
         } else if (id == R.id.action_letter_keys) {
             showLetterKeysDialog();
         }
+    }
+
+    private void refreshGamePresentation() {
+        if (inputCallbacks != null) inputCallbacks.releaseKeys();
+        if (phoneShell == null || overlayView == null) return;
+        phoneShell.releaseKeys();
+        boolean frame = com.github.eka2l1.phone.PhoneUi.isFrameEnabled();
+        phoneShell.setFrameEnabled(frame);
+        overlayView.setVisibility(!frame && !phoneShell.isViewportEditing() ? View.VISIBLE : View.GONE);
+        overlayView.post(this::updateScreenSize);
+        invalidateOptionsMenu();
+    }
+
+    private boolean ensureEditableControls() {
+        if (com.github.eka2l1.phone.PhoneUi.isFrameEnabled()) {
+            Toast.makeText(this, R.string.controls_frameless_required, Toast.LENGTH_SHORT).show();
+            return false;
+        }
+        File gameConfigDir = new File(Emulator.getConfigsDir(),
+                Long.toHexString(uid).toUpperCase(java.util.Locale.ROOT));
+        if (!gameConfigDir.isDirectory() && !gameConfigDir.mkdirs() && !gameConfigDir.isDirectory()) {
+            Toast.makeText(this, R.string.error, Toast.LENGTH_LONG).show();
+            return false;
+        }
+        if (phoneShell != null && phoneShell.isViewportEditing()) phoneShell.finishViewportEditor(true);
+        if (keyboard instanceof FixedKeyboard) {
+            if (inputCallbacks != null) inputCallbacks.releaseKeys();
+            params.vkType = VirtualKeyboard.CUSTOMIZABLE_TYPE;
+            ProfilesManager.saveConfig(params);
+            setVirtualKeyboard(Long.toHexString(uid).toUpperCase(java.util.Locale.ROOT));
+            invalidateOptionsMenu();
+            updateScreenSize();
+        }
+        return keyboard != null;
+    }
+
+    private void beginControlEdit(int mode) {
+        if (!ensureEditableControls()) return;
+        if (inputCallbacks != null) inputCallbacks.releaseKeys();
+        editingControls = true;
+        if (mode == VirtualKeyboard.LAYOUT_CONTROL_EDITOR) keyboard.showControlEditor();
+        else keyboard.setLayoutEditMode(mode);
+        updateScreenSize();
+    }
+
+    private void finishControlEdit() {
+        if (inputCallbacks != null) inputCallbacks.releaseKeys();
+        if (keyboard != null && !(keyboard instanceof FixedKeyboard)) {
+            keyboard.setLayoutEditMode(VirtualKeyboard.LAYOUT_EOF);
+        }
+        editingControls = false;
+        updateScreenSize();
+    }
+
+    private void showNavigationDialog() {
+        if (!ensureEditableControls()) return;
+        new com.github.eka2l1.phone.PhoneDialogs.SupportBuilder(this)
+                .setTitle(R.string.controls_navigation)
+                .setSingleChoiceItems(new String[]{getString(R.string.controls_dpad), getString(R.string.controls_joystick)},
+                        keyboard.getNavigationMode(), (dialog, mode) -> {
+                            if (inputCallbacks != null) inputCallbacks.releaseKeys();
+                            keyboard.setNavigationMode(mode);
+                            finishControlEdit();
+                            dialog.dismiss();
+                        }).setNegativeButton(android.R.string.cancel, null).show();
+    }
+
+    private void showOpacityDialog() {
+        if (!ensureEditableControls()) return;
+        int originalAlpha = keyboard.getAlpha();
+        SeekBar opacity = new SeekBar(this);
+        opacity.setMax(255);
+        opacity.setProgress(originalAlpha);
+        int padding = Math.round(24 * getResources().getDisplayMetrics().density);
+        opacity.setPadding(padding, padding, padding, padding);
+        opacity.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar bar, int value, boolean fromUser) {
+                keyboard.setAlpha(value);
+            }
+            @Override public void onStartTrackingTouch(SeekBar bar) { }
+            @Override public void onStopTrackingTouch(SeekBar bar) { }
+        });
+        new com.github.eka2l1.phone.PhoneDialogs.SupportBuilder(this)
+                .setTitle(R.string.controls_opacity).setView(opacity)
+                .setPositiveButton(android.R.string.ok, (dialog, which) -> {
+                    params.vkAlpha = keyboard.getAlpha();
+                    ProfilesManager.saveConfig(params);
+                    finishControlEdit();
+                }).setNegativeButton(android.R.string.cancel, (dialog, which) -> keyboard.setAlpha(originalAlpha))
+                .setOnCancelListener(dialog -> keyboard.setAlpha(originalAlpha)).show();
     }
 
     private void showSetLayoutDialog() {
@@ -577,6 +731,7 @@ public class EmulatorActivity extends AppCompatActivity {
     }
 
     private void setVirtualKeyboard(String appDirName) {
+        if (keyboard != null) keyboard.dispose();
         int vkType = params.vkType;
         if (vkType == VirtualKeyboard.CUSTOMIZABLE_TYPE) {
             keyboard = new VirtualKeyboard(this);
@@ -591,40 +746,42 @@ public class EmulatorActivity extends AppCompatActivity {
         }
         keyboard.setHasHapticFeedback(params.vkFeedback);
         keyboard.setButtonShape(params.vkButtonShape);
+        int vkAlpha = Math.max(0, Math.min(255, params.vkAlpha)) << 24;
+        keyboard.setColor(VirtualKeyboard.BACKGROUND, vkAlpha | (params.vkBgColor & 0xFFFFFF));
+        keyboard.setColor(VirtualKeyboard.FOREGROUND, vkAlpha | (params.vkFgColor & 0xFFFFFF));
+        keyboard.setColor(VirtualKeyboard.BACKGROUND_SELECTED, vkAlpha | (params.vkBgColorSelected & 0xFFFFFF));
+        keyboard.setColor(VirtualKeyboard.FOREGROUND_SELECTED, vkAlpha | (params.vkFgColorSelected & 0xFFFFFF));
+        keyboard.setColor(VirtualKeyboard.OUTLINE, vkAlpha | (params.vkOutlineColor & 0xFFFFFF));
 
         File keyLayoutFile = new File(Emulator.getConfigsDir(),
                 appDirName + Emulator.APP_KEY_LAYOUT_FILE);
-        if (keyLayoutFile.exists()) {
-            try {
-                FileInputStream fis = new FileInputStream(keyLayoutFile);
-                DataInputStream dis = new DataInputStream(fis);
+        if (keyLayoutFile.exists() || new File(keyLayoutFile.getPath() + ".bak").exists()) {
+            try (FileInputStream fis = new AtomicFile(keyLayoutFile).openRead();
+                 DataInputStream dis = new DataInputStream(fis)) {
                 keyboard.readLayout(dis);
-                fis.close();
             } catch (IOException ioe) {
                 ioe.printStackTrace();
             }
         }
 
-        int vkAlpha = params.vkAlpha << 24;
-        keyboard.setColor(VirtualKeyboard.BACKGROUND, vkAlpha | params.vkBgColor);
-        keyboard.setColor(VirtualKeyboard.FOREGROUND, vkAlpha | params.vkFgColor);
-        keyboard.setColor(VirtualKeyboard.BACKGROUND_SELECTED, vkAlpha | params.vkBgColorSelected);
-        keyboard.setColor(VirtualKeyboard.FOREGROUND_SELECTED, vkAlpha | params.vkFgColorSelected);
-        keyboard.setColor(VirtualKeyboard.OUTLINE, vkAlpha | params.vkOutlineColor);
         overlayView.setOverlay(keyboard);
         keyboard.setView(overlayView);
 
         keyboard.setLayoutListener(vk -> {
+            AtomicFile storage = new AtomicFile(keyLayoutFile);
+            FileOutputStream output = null;
             try {
-                File parentFile = new File(Emulator.getConfigsDir(), appDirName);
-                if (!parentFile.exists()) {
-                    parentFile.mkdirs();
+                File parent = keyLayoutFile.getParentFile();
+                if (parent != null && !parent.isDirectory() && !parent.mkdirs() && !parent.isDirectory()) {
+                    throw new IOException("Unable to create keyboard layout directory");
                 }
-                FileOutputStream fos = new FileOutputStream(keyLayoutFile);
-                DataOutputStream dos = new DataOutputStream(fos);
+                output = storage.startWrite();
+                DataOutputStream dos = new DataOutputStream(output);
                 vk.writeLayout(dos);
-                fos.close();
+                dos.flush();
+                storage.finishWrite(output);
             } catch (IOException ioe) {
+                storage.failWrite(output);
                 ioe.printStackTrace();
             }
         });
@@ -643,11 +800,32 @@ public class EmulatorActivity extends AppCompatActivity {
         getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_VISIBLE);
     }
 
-    private void updateScreenSize() {
-        RectF screen = new RectF(0, 0, displayWidth, displayHeight);
-        if (keyboard != null) {
-            keyboard.resize(screen, screen);
+    private void applyGameScreenParams() {
+        if (phoneShell == null) return;
+        int scale = !phoneShell.isFrameEnabled() && phoneShell.hasViewportLayout() ? 2 : 1;
+        if (scale != appliedScreenScale) {
+            Emulator.setScreenParams(0xff000000, 100, scale, 2, "", 0, true);
+            appliedScreenScale = scale;
         }
+    }
+
+    private void updateScreenSize() {
+        if (surfaceView == null || overlayView == null || inputCallbacks == null) return;
+        applyGameScreenParams();
+        FrameLayout root = findViewById(R.id.emulator_frame);
+        int width = root.getWidth(), height = root.getHeight();
+        if (width <= 0 || height <= 0 || surfaceView.getWidth() <= 0 || surfaceView.getHeight() <= 0) return;
+        gameBounds.set(0, 0, surfaceView.getWidth(), surfaceView.getHeight());
+        root.offsetDescendantRectToMyCoords(surfaceView, gameBounds);
+        overlayView.setTargetBounds(new Rect(0, 0, width, height));
+        if (keyboard != null) {
+            keyboard.resize(new RectF(0, 0, width, height), new RectF(gameBounds));
+        }
+        inputCallbacks.touchRouter.configure(gameBounds.left, gameBounds.top,
+                gameBounds.width(), gameBounds.height(), surfaceView.getWidth(), surfaceView.getHeight(),
+                params != null && params.touchInput,
+                keyboard != null && overlayView.getVisibility() == View.VISIBLE, editingControls);
+        overlayView.invalidate();
     }
 
     private int convertAndroidKeyCode(int keyCode) {
@@ -667,12 +845,29 @@ public class EmulatorActivity extends AppCompatActivity {
         private final View view;
         private final FrameLayout rootView;
         private final SparseIntArray heldKeys = new SparseIntArray();
+        private final GameTouchRouter touchRouter = new GameTouchRouter(new GameTouchRouter.Controls() {
+            @Override public boolean press(int id, float x, float y) {
+                if (keyboard == null) return false;
+                keyboard.show();
+                return keyboard.pointerPressed(id, x, y);
+            }
+            @Override public void move(int id, float x, float y) {
+                if (keyboard != null) keyboard.pointerDragged(id, x, y);
+            }
+            @Override public void release(int id, float x, float y) {
+                if (keyboard != null) keyboard.pointerReleased(id, x, y);
+            }
+            @Override public void cancel() {
+                if (keyboard != null) keyboard.releaseKeys();
+            }
+        }, (action, id, x, y, pressure) -> Emulator.touchScreen(x, y, pressure, action, id));
 
         private void releaseKeys() {
             for (int i = 0; i < heldKeys.size(); i++) {
                 Emulator.pressKey(heldKeys.valueAt(i), 1);
             }
             heldKeys.clear();
+            touchRouter.cancel();
             if (keyboard != null) {
                 keyboard.releaseKeys();
             }
@@ -691,9 +886,6 @@ public class EmulatorActivity extends AppCompatActivity {
         @Override
         public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
             if (closingSession) return;
-            Rect offsetViewBounds = new Rect(0, 0, width, height);
-            rootView.offsetDescendantRectToMyCoords(view, offsetViewBounds);
-            overlayView.setTargetBounds(offsetViewBounds);
             displayWidth = width;
             displayHeight = height;
             updateScreenSize();
@@ -750,72 +942,54 @@ public class EmulatorActivity extends AppCompatActivity {
             return true;
         }
 
+        private float inputX(View source, float x) {
+            return source == overlayView ? x
+                    : gameBounds.left + x * gameBounds.width() / Math.max(1, surfaceView.getWidth());
+        }
+
+        private float inputY(View source, float y) {
+            return source == overlayView ? y
+                    : gameBounds.top + y * gameBounds.height() / Math.max(1, surfaceView.getHeight());
+        }
+
         @Override
         @SuppressLint("ClickableViewAccessibility")
         public boolean onTouch(View v, MotionEvent event) {
             if (closingSession) return true;
             switch (event.getActionMasked()) {
                 case MotionEvent.ACTION_CANCEL:
-                    if (keyboard != null) {
-                        keyboard.releaseKeys();
+                    touchRouter.cancel();
+                    return true;
+                case MotionEvent.ACTION_DOWN:
+                case MotionEvent.ACTION_POINTER_DOWN: {
+                    int index = event.getActionIndex();
+                    touchRouter.press(event.getPointerId(index), inputX(v, event.getX(index)),
+                            inputY(v, event.getY(index)), event.getPressure(index));
+                    return true;
+                }
+                case MotionEvent.ACTION_MOVE:
+                    for (int h = 0; h < event.getHistorySize(); h++) {
+                        for (int p = 0; p < event.getPointerCount(); p++) {
+                            touchRouter.move(event.getPointerId(p), inputX(v, event.getHistoricalX(p, h)),
+                                    inputY(v, event.getHistoricalY(p, h)), event.getHistoricalPressure(p, h));
+                        }
+                    }
+                    for (int p = 0; p < event.getPointerCount(); p++) {
+                        touchRouter.move(event.getPointerId(p), inputX(v, event.getX(p)),
+                                inputY(v, event.getY(p)), event.getPressure(p));
                     }
                     return true;
-
-                case MotionEvent.ACTION_DOWN:
-                    if (keyboard != null) {
-                        keyboard.show();
-                    }
-                case MotionEvent.ACTION_POINTER_DOWN:
-                    int index = event.getActionIndex();
-                    int id = event.getPointerId(index);
-                    float x = event.getX(index);
-                    float y = event.getY(index);
-                    float z = event.getPressure(index) * 0x7FFFFFFF;    // Max pressure
-                    if ((keyboard == null || !keyboard.pointerPressed(id, x, y)) && params.touchInput) {
-                        Emulator.touchScreen((int) x, (int) y, (int)z, 0, id);
-                    }
-                    break;
-                case MotionEvent.ACTION_MOVE:
-                    int pointerCount = event.getPointerCount();
-                    int historySize = event.getHistorySize();
-                    for (int h = 0; h < historySize; h++) {
-                        for (int p = 0; p < pointerCount; p++) {
-                            id = event.getPointerId(p);
-                            x = event.getHistoricalX(p, h);
-                            y = event.getHistoricalY(p, h);
-                            z = event.getHistoricalPressure(p, h) * 0x7FFFFFFF;    // Max pressure
-                            if ((keyboard == null || !keyboard.pointerDragged(id, x, y)) && params.touchInput) {
-                                Emulator.touchScreen((int) x, (int) y, (int)z, 1, id);
-                            }
-                        }
-                    }
-                    for (int p = 0; p < pointerCount; p++) {
-                        id = event.getPointerId(p);
-                        x = event.getX(p);
-                        y = event.getY(p);
-                        z = event.getPressure(p) * 0x7FFFFFFF;    // Max pressure
-                        if ((keyboard == null || !keyboard.pointerDragged(id, x, y)) && params.touchInput) {
-                            Emulator.touchScreen((int) x, (int) y, (int)z, 1, id);
-                        }
-                    }
-                    break;
                 case MotionEvent.ACTION_UP:
-                    if (keyboard != null) {
-                        keyboard.hide();
-                    }
-                case MotionEvent.ACTION_POINTER_UP:
-                    index = event.getActionIndex();
-                    id = event.getPointerId(index);
-                    x = event.getX(index);
-                    y = event.getY(index);
-                    if ((keyboard == null || !keyboard.pointerReleased(id, x, y)) && params.touchInput) {
-                        Emulator.touchScreen((int) x, (int) y, (int)0, 2, id);
-                    }
-                    break;
+                case MotionEvent.ACTION_POINTER_UP: {
+                    int index = event.getActionIndex();
+                    touchRouter.release(event.getPointerId(index), inputX(v, event.getX(index)),
+                            inputY(v, event.getY(index)));
+                    if (event.getActionMasked() == MotionEvent.ACTION_UP && keyboard != null) keyboard.hide();
+                    return true;
+                }
                 default:
                     return false;
             }
-            return true;
         }
 
         @Override

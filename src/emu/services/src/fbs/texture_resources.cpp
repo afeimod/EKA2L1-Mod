@@ -24,6 +24,7 @@
 #include <unordered_set>
 #include <limits>
 #include <vector>
+#include <zlib.h>
 
 // Keep PNG inflate buffers and all decoder temporaries under an explicit
 // per-thread bound, in addition to the file/dimensions/RGBA work budgets.
@@ -498,6 +499,527 @@ namespace eka2l1 {
         return plan;
     }
 
+    namespace {
+        std::uint16_t resource_u16(const std::uint8_t *p) {
+            return std::uint16_t(p[0]) | (std::uint16_t(p[1]) << 8);
+        }
+
+        std::uint32_t resource_u32(const std::uint8_t *p) {
+            return std::uint32_t(p[0]) | (std::uint32_t(p[1]) << 8)
+                | (std::uint32_t(p[2]) << 16) | (std::uint32_t(p[3]) << 24);
+        }
+
+        bool resource_dimensions(std::uint32_t width, std::uint32_t height) {
+            return width && height && width <= 8192 && height <= 8192;
+        }
+
+        // A four-byte magic in code/audio is not an image candidate. Validate
+        // fixed header structure before spending candidate or decode budgets.
+        bool offline_container_header(const std::uint8_t *p, std::size_t size) {
+            if (size >= 4 && std::memcmp(p, "DDS ", 4) == 0)
+                return size >= 128 && resource_u32(p + 4) == 124 && resource_u32(p + 76) == 32
+                    && resource_dimensions(resource_u32(p + 16), resource_u32(p + 12));
+            if (size >= 4 && resource_u32(p) == 0x03525650u)
+                return size >= 52 && resource_dimensions(resource_u32(p + 28), resource_u32(p + 24))
+                    && resource_u32(p + 48) <= size - 52;
+            if (size >= 48 && resource_u32(p + 44) == 0x21525650u)
+                return size >= 52 && resource_u32(p) >= 52 && resource_u32(p) <= size
+                    && resource_dimensions(resource_u32(p + 8), resource_u32(p + 4))
+                    && resource_u32(p + 20) <= size - resource_u32(p);
+            if (size < 64) return false;
+            const auto marker = resource_u32(p + 12);
+            if (marker != 0x01020304u && marker != 0x04030201u) return false;
+            const auto read = [marker](const std::uint8_t *v) {
+                return marker == 0x01020304u ? png_read_be32(v) : resource_u32(v);
+            };
+            return resource_dimensions(read(p + 36), read(p + 40)) && read(p + 60) <= size - 64;
+        }
+
+        std::uint64_t offline_container_rgba(const std::uint8_t *p, std::size_t size,
+            std::uint64_t max_mip_bytes, std::size_t &levels) {
+            std::uint32_t width = 0, height = 0;
+            std::uint64_t mip_count = 0;
+            if (std::memcmp(p, "DDS ", 4) == 0) {
+                width = resource_u32(p + 16); height = resource_u32(p + 12);
+                mip_count = resource_u32(p + 28);
+            } else if (resource_u32(p) == 0x03525650u) {
+                width = resource_u32(p + 28); height = resource_u32(p + 24);
+                mip_count = resource_u32(p + 44);
+            } else if (size >= 52 && resource_u32(p + 44) == 0x21525650u) {
+                width = resource_u32(p + 8); height = resource_u32(p + 4);
+                mip_count = resource_u32(p + 16) & 0x100 ? std::uint64_t(resource_u32(p + 12)) + 1 : 1;
+            } else {
+                const auto marker = resource_u32(p + 12);
+                const auto read = [marker](const std::uint8_t *v) {
+                    return marker == 0x01020304u ? png_read_be32(v) : resource_u32(v);
+                };
+                width = read(p + 36); height = read(p + 40); mip_count = read(p + 56);
+            }
+            mip_count = std::max<std::uint64_t>(1, mip_count);
+            if (mip_count > 16 || !resource_dimensions(width, height)) return 0;
+            levels = static_cast<std::size_t>(mip_count);
+            std::uint64_t bytes = 0;
+            for (std::size_t i = 0; i < levels; ++i) {
+                const auto mip_bytes = std::uint64_t(width) * height * 4;
+                if (mip_bytes > max_mip_bytes) return 0;
+                bytes += mip_bytes;
+                width = std::max(1u, width / 2); height = std::max(1u, height / 2);
+            }
+            return bytes;
+        }
+
+        bool offline_mbm_header(const std::uint8_t *p, std::size_t size) {
+            if (size < 8) return false;
+            const bool rom = resource_u32(p) == 0x10000041;
+            if (!rom && size < 24) return false;
+            const std::size_t table = rom ? 4 : resource_u32(p + 16);
+            if (table > size - 4 || (!rom && table < 20)) return false;
+            const auto count = resource_u32(p + table);
+            if (!count || count > 65535 || count > (size - table - 4) / 4) return false;
+            const auto end = rom ? size : table;
+            // Check enough independent headers to reject bogus tables without
+            // rejecting a valid MBM just because bitmap zero is corrupt.
+            for (std::size_t i = 0; i < std::min<std::size_t>(count, 4096); ++i) {
+                const std::size_t start = resource_u32(p + table + 4 + i * 4);
+                const std::size_t prefix = rom ? 20 : 0;
+                if (start < (rom ? table + 4 + count * 4 : 20) || start > end
+                    || prefix > end - start || 40 > end - start - prefix) continue;
+                const auto *h = p + start + prefix;
+                const auto length = resource_u32(h), header = resource_u32(h + 4);
+                const auto bpp = resource_u32(h + 24);
+                const auto compression = resource_u32(h + 36);
+                if (header >= 40 && length >= header
+                    && (rom || (header <= end - start && length <= end - start))
+                    && resource_dimensions(resource_u32(h + 8), resource_u32(h + 12))
+                    && (bpp == 1 || bpp == 2 || bpp == 4 || bpp == 8 || bpp == 12
+                        || bpp == 16 || bpp == 24 || bpp == 32)
+                    && (compression <= epoc::bitmap_file_thirty_two_a_bit_rle_compression
+                        || (rom && compression >= 50
+                            && compression - 50 <= epoc::bitmap_file_thirty_two_a_bit_rle_compression))) return true;
+            }
+            return false;
+        }
+
+        class offline_resource_scanner {
+            const texture_resource_offline_scan_plan &plan_;
+            const drivers::texture_pack_options &options_;
+            const texture_resource_scan_limits &limits_;
+            const texture_resource_cancel_check &cancelled_;
+            texture_resource_offline_scan_result &result_;
+            drivers::texture_pack_manager &packs_;
+            std::size_t file_candidates_ = 0, file_entries_ = 0, file_probes_ = 0;
+            std::size_t bitmaps_visited_ = 0;
+            std::uint64_t file_expanded_ = 0, file_compressed_input_ = 0;
+            std::uint64_t directory_work_ = 0, file_directory_work_ = 0;
+            bool file_limited_ = false, unsupported_ = false, recognized_ = false;
+            bool inflate_limited_ = false;
+
+            bool stopped() {
+                if (result_.cancelled) return true;
+                if (texture_scan_cancelled(cancelled_)) result_.cancelled = true;
+                return result_.cancelled;
+            }
+
+            void limited() { file_limited_ = true; result_.budget_exhausted = true; }
+
+            bool candidate() {
+                recognized_ = true;
+                if (file_candidates_ >= limits_.max_candidates_per_file) { limited(); return false; }
+                ++file_candidates_;
+                ++result_.candidates;
+                return true;
+            }
+
+            void output(const char *source, int level, int width, int height, const std::uint8_t *rgba) {
+                ++result_.images_found;
+                try {
+                    packs_.process(plan_.app_uid, options_, source, level, width, height, rgba);
+                    if (texture_dump_output_verified(plan_.app_uid, options_, source, level, width, height, rgba))
+                        ++result_.outputs_verified;
+                    else ++result_.write_errors;
+                } catch (...) { ++result_.write_errors; }
+            }
+
+            std::uint64_t remaining_rgba() const {
+                return limits_.max_rgba_bytes - std::min(result_.rgba_bytes, limits_.max_rgba_bytes);
+            }
+
+            // Skip encoded payloads after recognition. Otherwise PNG's own IDAT
+            // zlib stream and incidental magic in pixels become false resources.
+            std::size_t encoded_extent(const std::uint8_t *p, std::size_t size) {
+                if (p[0] == 137) {
+                    std::size_t at = 8;
+                    for (std::size_t chunks = 0; chunks < 65536 && size - at >= 12; ++chunks) {
+                        if ((chunks % 512) == 0 && stopped()) return 0;
+                        const auto bytes = png_read_be32(p + at);
+                        if (bytes > size - at - 12) return 0;
+                        if (std::memcmp(p + at + 4, "IEND", 4) == 0) return bytes ? 0 : at + 12;
+                        at += 12 + bytes;
+                    }
+                    return 0;
+                }
+                // JPEG marker lengths keep FFD9 in APP/EXIF data from ending an
+                // image. Entropy bytes escape FF and may contain restart markers.
+                bool entropy = false;
+                std::size_t at = 2, next_poll = offline_cancel_poll_stride;
+                while (at < size) {
+                    if (at >= next_poll) {
+                        if (stopped()) return 0;
+                        next_poll = at + offline_cancel_poll_stride;
+                    }
+                    if (entropy) {
+                        while (at < size && p[at] != 255) {
+                            if ((at % offline_cancel_poll_stride) == 0 && stopped()) return 0;
+                            ++at;
+                        }
+                    }
+                    if (at == size || p[at++] != 255) return 0;
+                    while (at < size && p[at] == 255) {
+                        if ((at % offline_cancel_poll_stride) == 0 && stopped()) return 0;
+                        ++at;
+                    }
+                    if (at == size) return 0;
+                    const auto marker = p[at++];
+                    if (marker == 0xD9) return at;
+                    if (entropy && (marker == 0 || (marker >= 0xD0 && marker <= 0xD7))) continue;
+                    if (marker == 0 || marker == 0xD8 || size - at < 2) return 0;
+                    const auto length = (std::size_t(p[at]) << 8) | p[at + 1];
+                    if (length < 2 || length > size - at) return 0;
+                    entropy = marker == 0xDA;
+                    at += length;
+                }
+                return 0;
+            }
+
+            bool crc_matches(const std::uint8_t *p, std::size_t size, std::uint32_t expected) {
+                uLong crc = crc32(0, Z_NULL, 0);
+                for (std::size_t offset = 0; offset < size;) {
+                    if (stopped()) return false;
+                    const auto count = std::min(offline_cancel_poll_stride, size - offset);
+                    crc = crc32(crc, p + offset, static_cast<uInt>(count));
+                    offset += count;
+                }
+                return crc == expected;
+            }
+
+            bool inflate_resource(const std::uint8_t *p, std::size_t size, int window_bits,
+                std::vector<std::uint8_t> &out, std::size_t &consumed,
+                std::uint64_t expected = std::numeric_limits<std::uint64_t>::max()) {
+                inflate_limited_ = false;
+                const auto cap = std::min<std::uint64_t>({limits_.max_archive_entry_bytes,
+                    limits_.max_file_expanded_bytes - std::min(file_expanded_, limits_.max_file_expanded_bytes),
+                    limits_.max_expanded_bytes - std::min(result_.expanded_bytes, limits_.max_expanded_bytes),
+                    std::numeric_limits<std::size_t>::max()});
+                if (!cap || (expected != std::numeric_limits<std::uint64_t>::max() && expected > cap)) {
+                    inflate_limited_ = true;
+                    limited();
+                    return false;
+                }
+                z_stream stream{};
+                if (inflateInit2(&stream, window_bits) != Z_OK) return false;
+                struct end_inflate { z_stream *stream; ~end_inflate() { inflateEnd(stream); } } cleanup{&stream};
+                std::array<std::uint8_t, offline_cancel_poll_stride> chunk{};
+                std::size_t fed = 0;
+                while (!stopped()) {
+                    if (!stream.avail_in && fed < size) {
+                        // Reuse the expansion ceilings for compressed-input work:
+                        // repeated/overlapping invalid streams must be bounded too.
+                        const auto input_left = std::min(
+                            limits_.max_file_expanded_bytes - std::min(file_compressed_input_, limits_.max_file_expanded_bytes),
+                            limits_.max_expanded_bytes - std::min(result_.compressed_input_bytes, limits_.max_expanded_bytes));
+                        if (!input_left) { inflate_limited_ = true; limited(); return false; }
+                        const auto count = std::min<std::uint64_t>({offline_cancel_poll_stride, size - fed, input_left});
+                        stream.next_in = const_cast<Bytef *>(p + fed);
+                        stream.avail_in = static_cast<uInt>(count);
+                        fed += count;
+                    }
+                    const auto remaining = cap - out.size();
+                    if (!remaining) { inflate_limited_ = true; limited(); return false; }
+                    stream.next_out = chunk.data();
+                    stream.avail_out = static_cast<uInt>(std::min<std::uint64_t>(chunk.size(), remaining));
+                    const auto before_in = stream.total_in;
+                    const auto available = stream.avail_out;
+                    const int status = inflate(&stream, Z_NO_FLUSH);
+                    const auto produced = available - stream.avail_out;
+                    result_.compressed_input_bytes += stream.total_in - before_in;
+                    file_compressed_input_ += stream.total_in - before_in;
+                    out.insert(out.end(), chunk.data(), chunk.data() + produced);
+                    result_.expanded_bytes += produced;
+                    file_expanded_ += produced; // Failed streams also consume work.
+                    if (status == Z_STREAM_END) {
+                        consumed = static_cast<std::size_t>(stream.total_in);
+                        return expected == std::numeric_limits<std::uint64_t>::max() || out.size() == expected;
+                    }
+                    if (status == Z_NEED_DICT) return false; // Missing dictionary is not encryption.
+                    if (status != Z_OK || (!produced && stream.total_in == before_in)) return false;
+                }
+                return false;
+            }
+
+            bool valid_zip_directory(const std::uint8_t *p, std::size_t eocd) {
+                const auto count = resource_u16(p + eocd + 10);
+                const std::size_t size = resource_u32(p + eocd + 12);
+                const std::size_t directory = resource_u32(p + eocd + 16);
+                if (resource_u16(p + eocd + 4) || resource_u16(p + eocd + 6)
+                    || resource_u16(p + eocd + 8) != count || count == 65535
+                    || directory > eocd || size != eocd - directory || count > size / 46) return false;
+                // scan_zip starts on a local header or EOCD. A zero-entry ZIP
+                // must therefore start with its EOCD, not hide in another ZIP's
+                // comment and claim the preceding archive as an empty prefix.
+                if (!count) return eocd == 0 && directory == 0;
+                std::size_t at = directory;
+                for (std::size_t i = 0; i < count; ++i) {
+                    if ((i % 1024) == 0 && stopped()) return false;
+                    if (at > eocd || eocd - at < 46) return false;
+                    // Invalid EOCDs may repeatedly reference overlapping directory
+                    // records. Bound validation work independently of expansion,
+                    // using the existing file/global input ceilings.
+                    if (46 > limits_.max_file_input_bytes - std::min(file_directory_work_, limits_.max_file_input_bytes)
+                        || 46 > limits_.max_input_bytes - std::min(directory_work_, limits_.max_input_bytes)) {
+                        limited(); return false;
+                    }
+                    file_directory_work_ += 46;
+                    directory_work_ += 46;
+                    if (resource_u32(p + at) != 0x02014B50u) return false;
+                    const std::size_t record_size = 46u + resource_u16(p + at + 28)
+                        + resource_u16(p + at + 30) + resource_u16(p + at + 32);
+                    if (record_size > eocd - at) return false;
+                    at += record_size;
+                }
+                return at == eocd;
+            }
+
+            // Use the ZIP central directory, not local size fields: data
+            // descriptors are common in games. Never create member paths/files.
+            std::size_t scan_zip(const std::uint8_t *p, std::size_t size, std::size_t depth) {
+                if (size < 22) return 0;
+                if (file_probes_ >= limits_.max_compressed_probes_per_file) { limited(); return 0; }
+                ++file_probes_;
+                const auto earliest = size > 65557 ? size - 65557 : 0;
+                std::size_t eocd = size - 22;
+                bool found = false;
+                for (;;) {
+                    if (resource_u32(p + eocd) == 0x06054B50u
+                        && resource_u16(p + eocd + 20) <= size - eocd - 22
+                        && valid_zip_directory(p, eocd)) { found = true; break; }
+                    if (result_.cancelled || eocd == earliest) break;
+                    --eocd;
+                }
+                if (!found) return 0;
+                const auto count = resource_u16(p + eocd + 10);
+                const std::size_t directory = resource_u32(p + eocd + 16);
+                recognized_ = true;
+                ++result_.archives_opened;
+                const auto archive_end = eocd + 22 + resource_u16(p + eocd + 20);
+                if (depth >= limits_.max_archive_depth) { limited(); return archive_end; }
+                std::size_t at = directory;
+                for (std::size_t i = 0; i < count && !stopped(); ++i) {
+                    if (file_entries_ >= limits_.max_archive_entries_per_file) { limited(); break; }
+                    if (at > eocd || eocd - at < 46 || resource_u32(p + at) != 0x02014B50u) {
+                        ++result_.archive_errors; unsupported_ = true; break;
+                    }
+                    ++file_entries_;
+                    ++result_.archive_entries;
+                    const auto flags = resource_u16(p + at + 8), method = resource_u16(p + at + 10);
+                    const auto crc = resource_u32(p + at + 16);
+                    const std::size_t compressed = resource_u32(p + at + 20), expanded = resource_u32(p + at + 24);
+                    const std::size_t name = resource_u16(p + at + 28), extra = resource_u16(p + at + 30);
+                    const std::size_t comment = resource_u16(p + at + 32), local = resource_u32(p + at + 42);
+                    const auto disk = resource_u16(p + at + 34);
+                    if (name + extra + comment > eocd - at - 46) {
+                        ++result_.archive_errors; unsupported_ = true; break;
+                    }
+                    at += 46 + name + extra + comment;
+                    if (flags & (1u | 64u)) { ++result_.encrypted_entries; unsupported_ = true; continue; }
+                    if ((method != 0 && method != Z_DEFLATED) || disk || compressed == 0xFFFFFFFFu
+                        || expanded == 0xFFFFFFFFu || local == 0xFFFFFFFFu) {
+                        ++result_.archive_errors; unsupported_ = true; continue;
+                    }
+                    if (local > directory || directory - local < 30 || resource_u32(p + local) != 0x04034B50u
+                        || resource_u16(p + local + 8) != method
+                        || resource_u16(p + local + 6) != flags) {
+                        ++result_.archive_errors; unsupported_ = true; continue;
+                    }
+                    const auto local_name = resource_u16(p + local + 26), local_extra = resource_u16(p + local + 28);
+                    const std::size_t payload = local + 30 + local_name + local_extra;
+                    if (payload > directory || compressed > directory - payload) {
+                        ++result_.archive_errors; unsupported_ = true; continue;
+                    }
+                    if (!expanded) continue; // Directory or empty member.
+                    if (expanded > limits_.max_archive_entry_bytes) { limited(); continue; }
+                    if (method == 0) {
+                        if (expanded > limits_.max_file_expanded_bytes - std::min(file_expanded_, limits_.max_file_expanded_bytes)
+                            || expanded > limits_.max_expanded_bytes - std::min(result_.expanded_bytes, limits_.max_expanded_bytes)) {
+                            limited(); continue;
+                        }
+                        // Stored members need no allocation, but repeated aliases
+                        // still consume CRC/scanning work and must share the cap.
+                        file_expanded_ += expanded;
+                        result_.expanded_bytes += expanded;
+                        if (compressed != expanded || !crc_matches(p + payload, expanded, crc)) {
+                            if (!result_.cancelled) { ++result_.archive_errors; unsupported_ = true; }
+                            continue;
+                        }
+                        scan(p + payload, expanded, depth + 1);
+                    } else {
+                        std::vector<std::uint8_t> bytes;
+                        std::size_t consumed = 0;
+                        if (!inflate_resource(p + payload, compressed, -MAX_WBITS, bytes, consumed, expanded)
+                            || consumed != compressed || !crc_matches(bytes.data(), bytes.size(), crc)) {
+                            if (!result_.cancelled && !inflate_limited_) { ++result_.archive_errors; unsupported_ = true; }
+                            continue;
+                        }
+                        ++result_.compressed_streams;
+                        scan(bytes.data(), bytes.size(), depth + 1);
+                    }
+                }
+                return archive_end;
+            }
+
+        public:
+            offline_resource_scanner(const texture_resource_offline_scan_plan &plan,
+                const drivers::texture_pack_options &options, const texture_resource_scan_limits &limits,
+                const texture_resource_cancel_check &cancelled, texture_resource_offline_scan_result &result,
+                drivers::texture_pack_manager &packs)
+                : plan_(plan), options_(options), limits_(limits), cancelled_(cancelled), result_(result), packs_(packs) {}
+
+            void scan_file(const std::vector<std::uint8_t> &data) {
+                file_candidates_ = file_entries_ = file_probes_ = 0;
+                file_expanded_ = file_compressed_input_ = file_directory_work_ = 0;
+                file_limited_ = unsupported_ = recognized_ = false;
+                try { scan(data.data(), data.size(), 0); }
+                catch (...) { ++result_.archive_errors; unsupported_ = true; }
+                if (file_limited_) ++result_.files_limited;
+                if (unsupported_) ++result_.unsupported_files;
+                if (!recognized_) ++result_.unrecognized_files;
+            }
+
+            void scan(const std::uint8_t *data, std::size_t size, std::size_t depth) {
+                for (std::size_t offset = 0; offset < size; ++offset) {
+                    if ((offset % offline_cancel_poll_stride) == 0 && stopped()) break;
+                    if (result_.cancelled) break;
+                    const auto *source = data + offset;
+                    const auto left = size - offset;
+                    if (left >= 4 && (resource_u32(source) == 0x04034B50u || resource_u32(source) == 0x06054B50u)) {
+                        const auto archive_size = scan_zip(source, left, depth);
+                        if (archive_size) { offset += archive_size - 1; continue; }
+                    }
+                    if (image_resource_signature(source, left)) {
+                        int width = 0, height = 0, components = 0;
+                        if (left > std::numeric_limits<int>::max()
+                            || !stbi_info_from_memory(source, static_cast<int>(left), &width, &height, &components)
+                            || !resource_dimensions(width, height)) { ++result_.rejected_signatures; continue; }
+                        if (!candidate()) break;
+                        const auto extent = encoded_extent(source, left);
+                        if (result_.cancelled) break;
+                        if (extent) offset += extent - 1;
+                        const auto encoded_bytes = extent ? extent : left;
+                        const auto rgba = static_cast<std::uint64_t>(width) * height * 4;
+                        if (rgba > limits_.max_bitmap_rgba_bytes || rgba > remaining_rgba()) {
+                            ++result_.images_skipped;
+                            if (rgba > remaining_rgba()) limited();
+                            continue;
+                        }
+                        if (bitmaps_visited_ >= limits_.max_bitmaps) { limited(); continue; }
+                        if (stopped()) break;
+                        ++bitmaps_visited_;
+                        result_.rgba_bytes += rgba; // Charge failed decode attempts too.
+                        std::unique_ptr<stbi_uc, decltype(&stbi_image_free)> pixels(
+                            stbi_load_from_memory(source, static_cast<int>(encoded_bytes), &width, &height, &components, 4),
+                            stbi_image_free);
+                        if (!pixels) { ++result_.images_skipped; continue; }
+                        output("file", 0, width, height, pixels.get());
+                    } else if (mbm_resource_signature(source, left)) {
+                        if (!offline_mbm_header(source, left)) { ++result_.rejected_signatures; continue; }
+                        if (!candidate()) break;
+                        common::ro_buf_stream view(const_cast<std::uint8_t *>(source), left);
+                        loader::mbm_file file(&view);
+                        file.index_to_loads.push_back(std::numeric_limits<std::size_t>::max());
+                        if (!file.do_read_headers()) { ++result_.images_skipped; unsupported_ = true; continue; }
+                        if (bitmaps_visited_ >= limits_.max_bitmaps) { limited(); continue; }
+                        auto table_limits = limits_;
+                        table_limits.max_bitmaps = limits_.max_bitmaps - bitmaps_visited_;
+                        table_limits.max_rgba_bytes = remaining_rgba();
+                        const auto table = export_texture_resource_table(nullptr, view, 0, file,
+                            plan_.app_uid, options_, packs_, table_limits,
+                            plan_.palette_256 ? &*plan_.palette_256 : nullptr, cancelled_);
+                        bitmaps_visited_ += table.visited;
+                        result_.images_found += table.processed;
+                        result_.images_skipped += table.skipped;
+                        result_.outputs_verified += table.outputs_verified;
+                        result_.write_errors += table.write_errors;
+                        result_.rgba_bytes += table.rgba_bytes;
+                        if (table.budget_exhausted) limited();
+                        result_.cancelled |= table.cancelled;
+                    } else if (texture_container_signature(source, left)) {
+                        if (!offline_container_header(source, left)) { ++result_.rejected_signatures; continue; }
+                        if (!candidate()) break;
+                        std::size_t levels = 0;
+                        const auto rgba = offline_container_rgba(source, left, limits_.max_bitmap_rgba_bytes, levels);
+                        if (!rgba || rgba > remaining_rgba()
+                            || levels > limits_.max_bitmaps - std::min(bitmaps_visited_, limits_.max_bitmaps)) {
+                            ++result_.images_skipped;
+                            if (rgba > remaining_rgba() || (levels && levels > limits_.max_bitmaps
+                                    - std::min(bitmaps_visited_, limits_.max_bitmaps))) limited();
+                            continue;
+                        }
+                        // Reserve the declared mip work before decode, including
+                        // failures after an allocation or partial conversion.
+                        result_.rgba_bytes += rgba;
+                        bitmaps_visited_ += levels;
+                        drivers::texture_container_image decoded;
+                        drivers::texture_container_decode_limits decode_limits;
+                        decode_limits.max_input_bytes = left;
+                        decode_limits.max_output_bytes = static_cast<std::size_t>(rgba);
+                        decode_limits.max_mip_output_bytes = static_cast<std::size_t>(std::min<std::uint64_t>(
+                            {limits_.max_bitmap_rgba_bytes, rgba, std::numeric_limits<std::size_t>::max()}));
+                        decode_limits.max_dimension = 8192;
+                        decode_limits.max_mip_levels = 16;
+                        if (!drivers::decode_texture_container(source, left, decoded, decode_limits)) {
+                            unsupported_ = true;
+                            ++result_.images_skipped;
+                            continue;
+                        }
+                        for (std::size_t mip_index = 0; mip_index < decoded.mips.size() && !stopped(); ++mip_index) {
+                            const auto &mip = decoded.mips[mip_index];
+                            const auto expected = static_cast<std::uint64_t>(mip.width) * mip.height * 4;
+                            if (!resource_dimensions(mip.width, mip.height) || mip.rgba.size() != expected
+                                || expected > limits_.max_bitmap_rgba_bytes || expected > rgba) {
+                                ++result_.images_skipped;
+                                continue;
+                            }
+                            output("gles", static_cast<int>(mip_index), mip.width, mip.height, mip.rgba.data());
+                        }
+                    } else {
+                        const bool gzip = left >= 10 && source[0] == 0x1F && source[1] == 0x8B
+                            && source[2] == Z_DEFLATED && !(source[3] & 0xE0);
+                        const bool zlib = left >= 6 && (source[0] & 15) == Z_DEFLATED && (source[0] >> 4) <= 7
+                            && ((unsigned(source[0]) << 8) | source[1]) % 31 == 0;
+                        if (!gzip && !zlib) continue;
+                        if (depth >= limits_.max_archive_depth) { limited(); continue; }
+                        if (file_probes_ >= limits_.max_compressed_probes_per_file) { limited(); continue; }
+                        ++file_probes_;
+                        std::vector<std::uint8_t> bytes;
+                        std::size_t consumed = 0;
+                        if (!inflate_resource(source, left, MAX_WBITS + 32, bytes, consumed)) {
+                            if (result_.cancelled) break;
+                            if (inflate_limited_) { recognized_ = true; continue; }
+                            ++result_.rejected_signatures;
+                            // Only a whole-file wrapper is confidently a broken
+                            // archive; incidental zlib header bytes are not images.
+                            if (offset == 0) { unsupported_ = true; ++result_.archive_errors; }
+                            continue;
+                        }
+                        recognized_ = true;
+                        ++result_.compressed_streams;
+                        scan(bytes.data(), bytes.size(), depth + 1);
+                        if (consumed) offset += consumed - 1;
+                    }
+                }
+            }
+        };
+    }
+
     texture_resource_offline_scan_result scan_offline_texture_resource_files(
         const texture_resource_offline_scan_plan &plan,
         const texture_resource_offline_read_file &read_file,
@@ -518,7 +1040,7 @@ namespace eka2l1 {
         dump_options.replace = false;
         drivers::texture_pack_manager packs;
         std::unordered_set<std::u16string> seen_files;
-        std::size_t bitmaps_visited = 0;
+        offline_resource_scanner scanner(plan, dump_options, limits, cancelled, result, packs);
         const auto file_limit = std::min(plan.files.size(), limits.max_files);
         if (plan.files.size() > file_limit) result.budget_exhausted = true;
 
@@ -556,8 +1078,9 @@ namespace eka2l1 {
             }
             if (data.size() > read_cap_u64) {
                 ++result.read_errors;
+                ++result.files_limited;
                 result.budget_exhausted = true;
-                break;
+                continue;
             }
             ++result.files_read;
             result.input_bytes += data.size();
@@ -566,167 +1089,8 @@ namespace eka2l1 {
                 continue;
             }
 
-            std::size_t file_candidates = 0;
-            bool had_unsupported_candidate = false;
-            for (std::size_t offset = 0; offset < data.size(); ++offset) {
-                if ((offset % offline_cancel_poll_stride) == 0 && texture_scan_cancelled(cancelled)) {
-                    result.cancelled = true;
-                    break;
-                }
-                auto *source = data.data() + offset;
-                const auto left = data.size() - offset;
-                if (image_resource_signature(source, left)) {
-                    if (file_candidates >= limits.max_candidates_per_file) {
-                        result.budget_exhausted = true;
-                        break;
-                    }
-                    ++file_candidates;
-                    ++result.candidates;
-                    int width = 0, height = 0, components = 0;
-                    if (!stbi_info_from_memory(source, static_cast<int>(left), &width, &height, &components)
-                        || width <= 0 || height <= 0 || width > 8192 || height > 8192) {
-                        ++result.images_skipped;
-                        continue;
-                    }
-                    const auto rgba_bytes = static_cast<std::uint64_t>(width) * height * 4;
-                    const auto remaining_rgba = limits.max_rgba_bytes
-                        - std::min(result.rgba_bytes, limits.max_rgba_bytes);
-                    if (rgba_bytes > limits.max_bitmap_rgba_bytes || rgba_bytes > remaining_rgba) {
-                        ++result.images_skipped;
-                        result.budget_exhausted |= rgba_bytes > remaining_rgba;
-                        continue;
-                    }
-                    if (texture_scan_cancelled(cancelled)) {
-                        result.cancelled = true;
-                        break;
-                    }
-                    std::unique_ptr<stbi_uc, decltype(&stbi_image_free)> pixels(
-                        stbi_load_from_memory(source, static_cast<int>(left), &width, &height, &components, 4),
-                        stbi_image_free);
-                    if (!pixels) {
-                        ++result.images_skipped;
-                        continue;
-                    }
-                    result.rgba_bytes += rgba_bytes;
-                    ++result.images_found;
-                    try {
-                        packs.process(plan.app_uid, dump_options, "file", 0, width, height, pixels.get());
-                        if (texture_dump_output_verified(plan.app_uid, dump_options, "file", 0,
-                                width, height, pixels.get())) ++result.outputs_verified;
-                        else ++result.write_errors;
-                    } catch (...) {
-                        ++result.write_errors;
-                    }
-                } else if (mbm_resource_signature(source, left)) {
-                    if (file_candidates >= limits.max_candidates_per_file) {
-                        result.budget_exhausted = true;
-                        break;
-                    }
-                    ++file_candidates;
-                    ++result.candidates;
-                    try {
-                        common::ro_buf_stream view(source, left);
-                        loader::mbm_file file(&view);
-                        file.index_to_loads.push_back(std::numeric_limits<std::size_t>::max());
-                        if (!file.do_read_headers()) {
-                            had_unsupported_candidate = true;
-                            ++result.images_skipped;
-                            continue;
-                        }
-                        if (bitmaps_visited >= limits.max_bitmaps) {
-                            result.budget_exhausted = true;
-                            break;
-                        }
-                        texture_resource_scan_limits table_limits = limits;
-                        table_limits.max_bitmaps = limits.max_bitmaps - bitmaps_visited;
-                        table_limits.max_files = 1;
-                        table_limits.max_file_input_bytes = std::min<std::uint64_t>(
-                            limits.max_file_input_bytes, left);
-                        table_limits.max_rgba_bytes = limits.max_rgba_bytes
-                            - std::min(result.rgba_bytes, limits.max_rgba_bytes);
-                        const auto table_result = export_texture_resource_table(nullptr, view, 0, file,
-                            plan.app_uid, dump_options, packs, table_limits,
-                            plan.palette_256 ? &*plan.palette_256 : nullptr, cancelled);
-                        bitmaps_visited += table_result.visited;
-                        result.images_found += table_result.processed;
-                        result.images_skipped += table_result.skipped;
-                        result.outputs_verified += table_result.outputs_verified;
-                        result.write_errors += table_result.write_errors;
-                        result.rgba_bytes += table_result.rgba_bytes;
-                        result.budget_exhausted |= table_result.budget_exhausted;
-                        if (table_result.cancelled) {
-                            result.cancelled = true;
-                            break;
-                        }
-                    } catch (...) {
-                        had_unsupported_candidate = true;
-                        ++result.images_skipped;
-                    }
-                } else if (texture_container_signature(source, left)) {
-                    if (file_candidates >= limits.max_candidates_per_file) {
-                        result.budget_exhausted = true;
-                        break;
-                    }
-                    ++file_candidates;
-                    ++result.candidates;
-                    drivers::texture_container_image decoded;
-                    drivers::texture_container_decode_limits decode_limits;
-                    decode_limits.max_input_bytes = std::min<std::size_t>(
-                        limits.max_file_input_bytes, left);
-                    const auto remaining_rgba = limits.max_rgba_bytes
-                        - std::min(result.rgba_bytes, limits.max_rgba_bytes);
-                    decode_limits.max_output_bytes = static_cast<std::size_t>(std::min<std::uint64_t>(
-                        remaining_rgba, std::numeric_limits<std::size_t>::max()));
-                    decode_limits.max_mip_output_bytes = static_cast<std::size_t>(std::min<std::uint64_t>(
-                        {limits.max_bitmap_rgba_bytes, remaining_rgba,
-                         std::numeric_limits<std::size_t>::max()}));
-                    decode_limits.max_dimension = 8192;
-                    decode_limits.max_mip_levels = 16;
-                    if (!drivers::decode_texture_container(source, left, decoded, decode_limits)) {
-                        had_unsupported_candidate = true;
-                        ++result.images_skipped;
-                        continue;
-                    }
-                    for (std::size_t mip_index = 0; mip_index < decoded.mips.size(); ++mip_index) {
-                        if (texture_scan_cancelled(cancelled)) {
-                            result.cancelled = true;
-                            break;
-                        }
-                        const auto &mip = decoded.mips[mip_index];
-                        if (mip.width <= 0 || mip.height <= 0 || mip.width > 8192 || mip.height > 8192) {
-                            ++result.images_skipped;
-                            continue;
-                        }
-                        const auto expected_bytes = static_cast<std::uint64_t>(mip.width)
-                            * mip.height * 4;
-                        const auto remaining_rgba = limits.max_rgba_bytes
-                            - std::min(result.rgba_bytes, limits.max_rgba_bytes);
-                        if (mip.rgba.size() != expected_bytes
-                            || expected_bytes > limits.max_bitmap_rgba_bytes
-                            || expected_bytes > remaining_rgba) {
-                            ++result.images_skipped;
-                            result.budget_exhausted |= expected_bytes > remaining_rgba;
-                            continue;
-                        }
-                        result.rgba_bytes += expected_bytes;
-                        ++result.images_found;
-                        try {
-                            const int mip_level = static_cast<int>(mip_index);
-                            packs.process(plan.app_uid, dump_options, "gles", mip_level,
-                                mip.width, mip.height, mip.rgba.data());
-                            if (texture_dump_output_verified(plan.app_uid, dump_options, "gles", mip_level,
-                                    mip.width, mip.height, mip.rgba.data())) ++result.outputs_verified;
-                            else ++result.write_errors;
-                        } catch (...) {
-                            ++result.write_errors;
-                        }
-                    }
-                    if (result.cancelled) break;
-                }
-            }
-            if (had_unsupported_candidate) ++result.unsupported_files;
-            if (!file_candidates) ++result.unrecognized_files;
-            if (result.cancelled || result.budget_exhausted) break;
+            scanner.scan_file(data);
+            if (result.cancelled) break;
         }
         return result;
     }

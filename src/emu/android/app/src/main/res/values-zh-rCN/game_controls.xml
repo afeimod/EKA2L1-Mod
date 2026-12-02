@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="frame_mode">无机身 / 机身模式</string>
+    <string name="game_frameless">无机身</string>
+    <string name="game_framed">机身模式</string>
+    <string name="game_viewport_reset">恢复默认</string>
+    <string name="game_viewport_save">保存</string>
+    <string name="viewport_edit">调整游戏画面大小与位置</string>
+    <string name="controls_edit">拖动与缩放虚拟按键</string>
+    <string name="controls_navigation">方向控制方式</string>
+    <string name="controls_opacity">虚拟按键透明度</string>
+    <string name="controls_finish">完成按键编辑</string>
+    <string name="controls_dpad">八方向十字键</string>
+    <string name="controls_joystick">摇杆</string>
+    <string name="controls_frameless_required">请切换到无机身模式后使用虚拟按键。</string>
+    <string name="apps_empty">暂无已安装应用，点击右上方“＋ 安装”添加。</string>
+</resources>

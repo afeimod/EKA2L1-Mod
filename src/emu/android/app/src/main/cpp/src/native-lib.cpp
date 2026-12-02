@@ -111,7 +111,7 @@ static bool read_atomic_cancelled(JNIEnv *env, jobject cancelled, jmethodID get_
     return result == JNI_TRUE;
 }
 
-static jlongArray make_texture_scan_result(JNIEnv *env, const std::array<std::int64_t, 17> &values) {
+static jlongArray make_texture_scan_result(JNIEnv *env, const std::array<std::int64_t, 25> &values) {
     jlongArray result = env->NewLongArray(static_cast<jsize>(values.size()));
     if (!result || env->ExceptionCheck()) {
         clear_jni_exception(env);
@@ -126,8 +126,8 @@ static jlongArray make_texture_scan_result(JNIEnv *env, const std::array<std::in
     return result;
 }
 
-static std::array<std::int64_t, 17> empty_texture_scan_result(texture_scan_status status) {
-    std::array<std::int64_t, 17> result{};
+static std::array<std::int64_t, 25> empty_texture_scan_result(texture_scan_status status) {
+    std::array<std::int64_t, 25> result{};
     result[0] = static_cast<std::int64_t>(status);
     return result;
 }
@@ -235,7 +235,7 @@ Java_com_github_eka2l1_emu_Emulator_getApps(
 extern "C" JNIEXPORT jlongArray JNICALL
 Java_com_github_eka2l1_emu_Emulator_extractInstalledTextures(
     JNIEnv *env, jclass, jint uid, jstring root, jobject cancelled) {
-    std::array<std::int64_t, 17> invalid = empty_texture_scan_result(texture_scan_status::invalid_args);
+    std::array<std::int64_t, 25> invalid = empty_texture_scan_result(texture_scan_status::invalid_args);
     if (!env) {
         return nullptr;
     }
@@ -279,7 +279,7 @@ Java_com_github_eka2l1_emu_Emulator_extractInstalledTextures(
     bool jni_error = false;
     if (read_atomic_cancelled(env, cancelled, get_method, jni_error)) {
         env->DeleteLocalRef(cancelled_class);
-        std::array<std::int64_t, 17> result = empty_texture_scan_result(
+        std::array<std::int64_t, 25> result = empty_texture_scan_result(
             jni_error ? texture_scan_status::error : texture_scan_status::cancelled);
         result[15] = jni_error ? 0 : 1;
         return make_texture_scan_result(env, result);
@@ -406,6 +406,7 @@ Java_com_github_eka2l1_emu_Emulator_extractInstalledTextures(
             return false;
         };
 
+        std::size_t input_limited_files = 0;
         auto read_file = [&](const eka2l1::guest_path &path, std::size_t max_bytes,
                              std::vector<std::uint8_t> &out) {
             out.clear();
@@ -428,13 +429,38 @@ Java_com_github_eka2l1_emu_Emulator_extractInstalledTextures(
                 return false;
             }
             const std::uint64_t size = file->size();
-            if (size > max_bytes || size > std::numeric_limits<std::uint32_t>::max()) {
+            if (size > max_bytes) {
+                ++input_limited_files;
+                return false;
+            }
+            if (size > std::numeric_limits<std::uint32_t>::max()) {
                 return false;
             }
             out.resize(static_cast<std::size_t>(size));
-            if (size != 0 && file->read_file(out.data(), 1, static_cast<std::uint32_t>(size)) != size) {
-                out.clear();
-                return false;
+            constexpr std::uint32_t read_chunk_bytes = 64 * 1024;
+            for (std::uint64_t offset = 0; offset < size;) {
+                // Poll cancellation while holding the emulator lock, so the VFS
+                // session/device identity cannot change between bounded chunks.
+                if (read_atomic_cancelled(env, cancelled, get_method, jni_error)) {
+                    cancellation_requested = !jni_error;
+                    out.clear();
+                    return false;
+                }
+                if (!state->symsys || !state->launcher
+                    || state->session_generation.load() != generation
+                    || state->launcher->get_current_device() != device) {
+                    session_changed = true;
+                    out.clear();
+                    return false;
+                }
+                const auto chunk_size = static_cast<std::uint32_t>(
+                    std::min<std::uint64_t>(size - offset, read_chunk_bytes));
+                if (file->read_file(offset, out.data() + static_cast<std::size_t>(offset),
+                        chunk_size, 1) != chunk_size) {
+                    out.clear();
+                    return false;
+                }
+                offset += chunk_size;
             }
             return true;
         };
@@ -443,10 +469,13 @@ Java_com_github_eka2l1_emu_Emulator_extractInstalledTextures(
             plan, read_file, options, {}, cancelled_check);
         // Validate once more after the last decode/write, which runs outside the state lock.
         cancelled_check();
-        scan.budget_exhausted = scan.budget_exhausted || directory_budget_exhausted;
+        scan.files_limited += input_limited_files;
+        scan.read_errors -= std::min(scan.read_errors, input_limited_files);
+        scan.budget_exhausted = scan.budget_exhausted || directory_budget_exhausted
+            || input_limited_files != 0;
         scan.cancelled = cancellation_requested;
 
-        std::array<std::int64_t, 17> result{};
+        std::array<std::int64_t, 25> result{};
         result[1] = scan.application_resolved ? 1 : 0;
         result[2] = static_cast<std::int64_t>(scan.files_planned);
         result[3] = static_cast<std::int64_t>(scan.files_considered);
@@ -463,6 +492,14 @@ Java_com_github_eka2l1_emu_Emulator_extractInstalledTextures(
         result[14] = scan.budget_exhausted ? 1 : 0;
         result[15] = scan.cancelled ? 1 : 0;
         result[16] = static_cast<std::int64_t>(scan.unsupported_files);
+        result[17] = static_cast<std::int64_t>(scan.rejected_signatures);
+        result[18] = static_cast<std::int64_t>(scan.archives_opened);
+        result[19] = static_cast<std::int64_t>(scan.archive_entries);
+        result[20] = static_cast<std::int64_t>(scan.compressed_streams);
+        result[21] = static_cast<std::int64_t>(scan.encrypted_entries);
+        result[22] = static_cast<std::int64_t>(scan.archive_errors);
+        result[23] = static_cast<std::int64_t>(scan.files_limited);
+        result[24] = static_cast<std::int64_t>(scan.expanded_bytes);
 
         texture_scan_status status = texture_scan_status::ok;
         if (jni_error || session_changed) {

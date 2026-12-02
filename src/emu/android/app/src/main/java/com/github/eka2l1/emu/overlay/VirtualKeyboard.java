@@ -40,6 +40,11 @@ import com.github.eka2l1.emu.Keycode;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Set;
 
 
 public class VirtualKeyboard implements Overlay, Runnable {
@@ -65,7 +70,6 @@ public class VirtualKeyboard implements Overlay, Runnable {
         private final String label;
         private boolean selected;
         private boolean visible;
-        private boolean opaque = true;
         private int corners = 0;
         private Drawable icon;
         private int iconColor;
@@ -132,11 +136,6 @@ public class VirtualKeyboard implements Overlay, Runnable {
                 fgColor = colors[FOREGROUND];
             }
             int olColor = colors[OUTLINE];
-            if (opaque) {
-                bgColor |= 0xFF000000;
-                fgColor |= 0xFF000000;
-                olColor |= 0xFF000000;
-            }
             fillPaint.setColor(bgColor);
             textPaint.setColor(fgColor);
             drawPaint.setColor(olColor);
@@ -227,6 +226,19 @@ public class VirtualKeyboard implements Overlay, Runnable {
     private static final int LAYOUT_SIGNATURE = 0x564B4C00;
     private static final int LAYOUT_OLD_VERSION = 1;
     private static final int LAYOUT_VERSION = 2;
+    // Optional extension block. Older layout readers skip unknown blocks by length.
+    private static final int LAYOUT_CONTROL_SETTINGS = 3;
+
+    private static final float JOYSTICK_DEAD_ZONE = 0.18f;
+    private static final int NAV_DIRECTION_COUNT = 8;
+    private static final int[] NAV_KEY_IDS = {
+            KEY_UP, KEY_UP_RIGHT, KEY_RIGHT, KEY_DOWN_RIGHT,
+            KEY_DOWN, KEY_DOWN_LEFT, KEY_LEFT, KEY_UP_LEFT
+    };
+
+    public static final int NAVIGATION_DPAD = 0;
+    public static final int NAVIGATION_JOYSTICK = 1;
+    public static final int LAYOUT_CONTROL_EDITOR = 3;
 
     private static final int NUM_VARIANTS = 4;
 
@@ -253,11 +265,11 @@ public class VirtualKeyboard implements Overlay, Runnable {
     public static final int OUTLINE = 4;
 
     private int[] colors = {
-            0xD0D0D0,
-            0x000080,
-            0x000080,
-            0xFFFFFF,
-            0xFFFFFF
+            0x40D0D0D0,
+            0x40000080,
+            0x40000080,
+            0x40FFFFFF,
+            0x40FFFFFF
     };
 
     private static final int SCALE_JOYSTICK = 0;
@@ -324,10 +336,11 @@ public class VirtualKeyboard implements Overlay, Runnable {
     private boolean landscape;
     private boolean obscuresVirtualScreen;
     private boolean feedback;
-    private boolean forceOpacity;
+    private int navigationMode = NAVIGATION_DPAD;
     private static final int FEEDBACK_DURATION = 50;
 
     private boolean visible, hiding, skip;
+    private volatile boolean disposed;
     private final Object waiter = new Object();
     private Thread hider;
 
@@ -338,23 +351,39 @@ public class VirtualKeyboard implements Overlay, Runnable {
     private int[] snapStack;
 
     private int layoutEditMode;
-    private int editedIndex;
+    private int editedIndex = -1;
+    private int editorPointerId = -1;
+    private boolean editingJoystickGroup;
+    private RectF joystickEditStartBounds;
+    private final RectF[] joystickEditStartRects = new RectF[NAV_DIRECTION_COUNT];
+    private final float[] joystickEditStartScales = new float[NAV_DIRECTION_COUNT];
+    private boolean resizeEditing;
     private float offsetX, offsetY;
     private float prevScale;
 
     protected RectF screen;
     protected RectF virtualScreen;
     private float keySize;
+    private float minimumKeySize;
+    private float minControlSize;
     private float snapRadius;
 
     protected VirtualKey[] keypad;
-    private VirtualKey[] associatedKeys;
+    private final Map<Integer, VirtualKey> associatedKeys = new HashMap<>();
+    private final Map<Integer, PointF> joystickPointers = new HashMap<>();
+    private final Map<Integer, Integer> heldScanCounts = new HashMap<>();
+    private final Set<Integer> capturedPointers = new HashSet<>();
+    private final float[] individualKeyScales = new float[KEYBOARD_SIZE];
 
     protected LayoutListener listener;
 
     private Paint drawPaint = new Paint();
     private Paint fillPaint = new Paint();
     private Paint textPaint = new Paint();
+    private Paint navigationPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private Paint navigationOutlinePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private Paint editorHintPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private Paint editorHintTextPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private float textCenterOffset;
 
     public VirtualKeyboard(Context context) {
@@ -362,9 +391,12 @@ public class VirtualKeyboard implements Overlay, Runnable {
     }
 
     public VirtualKeyboard(Context context, int variant) {
+        shape = ROUND_RECT_SHAPE;
         keypad = new VirtualKey[KEYBOARD_SIZE];
+        for (int i = 0; i < individualKeyScales.length; i++) {
+            individualKeyScales[i] = 1f;
+        }
         landscape = context.getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
-        associatedKeys = new VirtualKey[10]; // the average user usually has no more than 10 fingers...
 
         for (int i = KEY_NUM1; i < 9; i++) {
             keypad[i] = new VirtualKey(Keycode.KEY_NUM1 + i, Integer.toString(1 + i));
@@ -424,9 +456,25 @@ public class VirtualKeyboard implements Overlay, Runnable {
 
         drawPaint.setStyle(Paint.Style.STROKE);
         fillPaint.setStyle(Paint.Style.FILL);
+        navigationPaint.setStyle(Paint.Style.FILL);
+        navigationOutlinePaint.setStyle(Paint.Style.STROKE);
+        navigationOutlinePaint.setStrokeWidth(TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_DIP, 2, context.getResources().getDisplayMetrics()));
+        editorHintPaint.setColor(0xD0202830);
+        editorHintPaint.setTextAlign(Paint.Align.CENTER);
+        editorHintPaint.setTextSize(TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_SP, 14, context.getResources().getDisplayMetrics()));
+        editorHintTextPaint.setColor(0xFFFFFFFF);
+        editorHintTextPaint.setTextAlign(Paint.Align.CENTER);
+        editorHintTextPaint.setTextSize(TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_SP, 14, context.getResources().getDisplayMetrics()));
         Resources res = context.getResources();
+        minControlSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 24,
+                res.getDisplayMetrics());
         Typeface typeface = Typeface.createFromAsset(res.getAssets(), "Roboto-Regular.ttf");
         textPaint.setTypeface(typeface);
+        editorHintPaint.setTypeface(typeface);
+        editorHintTextPaint.setTypeface(typeface);
         float size = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 22, res.getDisplayMetrics());
         textPaint.setTextAlign(Paint.Align.CENTER);
         textPaint.setTextSize(size);
@@ -643,13 +691,14 @@ public class VirtualKeyboard implements Overlay, Runnable {
     }
 
     public void setLayout(int layoutVariant) {
+        releaseKeys();
         resetLayout(layoutVariant);
         for (int group = 0; group < keyScaleGroups.length; group++) {
             resizeKeyGroup(group);
         }
         snapKeys();
         repaint();
-        listener.layoutChanged(this);
+        notifyLayoutChanged();
     }
 
     public void writeLayout(DataOutputStream dos) throws IOException {
@@ -678,6 +727,13 @@ public class VirtualKeyboard implements Overlay, Runnable {
         for (int color : colors) {
             dos.writeInt(color);
         }
+        dos.writeInt(LAYOUT_CONTROL_SETTINGS);
+        dos.writeInt(individualKeyScales.length * 4 + 8);
+        dos.writeInt(individualKeyScales.length);
+        for (float scale : individualKeyScales) {
+            dos.writeFloat(scale);
+        }
+        dos.writeInt(navigationMode);
         dos.writeInt(LAYOUT_EOF);
         dos.writeInt(0);
     }
@@ -743,6 +799,19 @@ public class VirtualKeyboard implements Overlay, Runnable {
                         dis.skip(count * 4);
                     }
                     break;
+                case LAYOUT_CONTROL_SETTINGS:
+                    count = dis.readInt();
+                    for (int i = 0; i < count; i++) {
+                        float scale = dis.readFloat();
+                        if (i < individualKeyScales.length && !Float.isNaN(scale) && !Float.isInfinite(scale)) {
+                            individualKeyScales[i] = VirtualControlGeometry.clamp(scale, 0.1f, 4f);
+                        }
+                    }
+                    int savedNavigationMode = dis.readInt();
+                    if (savedNavigationMode == NAVIGATION_DPAD || savedNavigationMode == NAVIGATION_JOYSTICK) {
+                        navigationMode = savedNavigationMode;
+                    }
+                    break;
                 default:
                     dis.skip(length);
                     break;
@@ -803,30 +872,109 @@ public class VirtualKeyboard implements Overlay, Runnable {
         keypad[id].setVisible(!hidden);
         snapKeys();
         repaint();
-        listener.layoutChanged(this);
+        notifyLayoutChanged();
     }
 
     public void setLayoutListener(LayoutListener listener) {
         this.listener = listener;
     }
 
+    private void notifyLayoutChanged() {
+        if (listener != null) {
+            listener.layoutChanged(this);
+        }
+    }
+
     protected void releaseKey(VirtualKey key) {
-        for (int i = 0; i < associatedKeys.length; i++) {
-            if (associatedKeys[i] == key) {
-                Emulator.pressKey(key.getKeyCode(), 1);
-                if (key.getSecondKeyCode() != 0) {
-                    Emulator.pressKey(key.getSecondKeyCode(), 1);
-                }
-                associatedKeys[i] = null;
+        ArrayList<Integer> pointersToRelease = new ArrayList<>();
+        for (Map.Entry<Integer, VirtualKey> entry : associatedKeys.entrySet()) {
+            if (entry.getValue() == key) {
+                pointersToRelease.add(entry.getKey());
             }
+        }
+        for (int pointer : pointersToRelease) {
+            releasePointerKey(pointer);
         }
         key.setSelected(false);
     }
 
-    public void releaseKeys() {
-        for (VirtualKey key : keypad) {
-            releaseKey(key);
+    private void pressScanCode(int scanCode) {
+        Integer count = heldScanCounts.get(scanCode);
+        if (count == null || count == 0) {
+            Emulator.pressKey(scanCode, 0);
+            heldScanCounts.put(scanCode, 1);
+        } else {
+            heldScanCounts.put(scanCode, count + 1);
         }
+    }
+
+    private void releaseScanCode(int scanCode) {
+        Integer count = heldScanCounts.get(scanCode);
+        if (count == null) {
+            return;
+        }
+        if (count <= 1) {
+            heldScanCounts.remove(scanCode);
+            Emulator.pressKey(scanCode, 1);
+        } else {
+            heldScanCounts.put(scanCode, count - 1);
+        }
+    }
+
+    private void startPointerKey(int pointer, VirtualKey key) {
+        if (key == null || !key.isVisible()) {
+            releasePointerKey(pointer);
+            return;
+        }
+        VirtualKey previous = associatedKeys.put(pointer, key);
+        if (previous == key) return;
+        if (previous != null) {
+            if (!hasScanCode(key, previous.getKeyCode())) releaseScanCode(previous.getKeyCode());
+            if (previous.getSecondKeyCode() != 0 && !hasScanCode(key, previous.getSecondKeyCode()))
+                releaseScanCode(previous.getSecondKeyCode());
+            if (!associatedKeys.containsValue(previous)) previous.setSelected(false);
+        }
+        capturedPointers.add(pointer);
+        key.setSelected(true);
+        if (!hasScanCode(previous, key.getKeyCode())) pressScanCode(key.getKeyCode());
+        if (key.getSecondKeyCode() != 0 && !hasScanCode(previous, key.getSecondKeyCode()))
+            pressScanCode(key.getSecondKeyCode());
+        repaint();
+    }
+
+    private static boolean hasScanCode(VirtualKey key, int scanCode) {
+        return key != null && (key.getKeyCode() == scanCode
+                || (key.getSecondKeyCode() != 0 && key.getSecondKeyCode() == scanCode));
+    }
+
+    private void releasePointerKey(int pointer) {
+        VirtualKey key = associatedKeys.remove(pointer);
+        joystickPointers.remove(pointer);
+        if (key == null) {
+            return;
+        }
+        releaseScanCode(key.getKeyCode());
+        if (key.getSecondKeyCode() != 0) {
+            releaseScanCode(key.getSecondKeyCode());
+        }
+        if (!associatedKeys.containsValue(key)) {
+            key.setSelected(false);
+        }
+        repaint();
+    }
+
+    public void releaseKeys() {
+        for (int pointer : new ArrayList<>(associatedKeys.keySet())) {
+            releasePointerKey(pointer);
+        }
+        joystickPointers.clear();
+        capturedPointers.clear();
+        editorPointerId = -1;
+        editedIndex = -1;
+        editingJoystickGroup = false;
+        joystickEditStartBounds = null;
+        resizeEditing = false;
+        skip = false;
         repaint();
     }
 
@@ -880,17 +1028,18 @@ public class VirtualKeyboard implements Overlay, Runnable {
         for (int i = 0; i < keypad.length; i++) {
             snapKey(i, 0);
             VirtualKey key = keypad[i];
-            if (key.isVisible() && RectF.intersects(key.getRect(), virtualScreen)) {
+            if (screen != null) {
+                RectF rect = key.getRect();
+                rect.offsetTo(VirtualControlGeometry.clampPosition(rect.left, rect.width(), screen.width()),
+                        VirtualControlGeometry.clampPosition(rect.top, rect.height(), screen.height()));
+            }
+            if (key.isVisible() && virtualScreen != null
+                    && RectF.intersects(key.getRect(), virtualScreen)) {
                 obscuresVirtualScreen = true;
-                key.opaque = false;
-            } else {
-                key.opaque = true;
             }
             key.corners = (int) (Math.min(key.getRect().width(), key.getRect().height()) * 0.25F);
         }
-        for (VirtualKey key : keypad) {
-            key.opaque &= !obscuresVirtualScreen || forceOpacity;
-        }
+        if (layoutEditMode == LAYOUT_EOF) ensureFireOutsideNavigation();
     }
 
     private void highlightGroup(int group) {
@@ -905,24 +1054,75 @@ public class VirtualKeyboard implements Overlay, Runnable {
     }
 
     public void setLayoutEditMode(int mode) {
-        if ((layoutEditMode != LAYOUT_EOF) && (mode == LAYOUT_EOF) && listener != null) {
-            listener.layoutChanged(this);
+        if (mode != LAYOUT_EOF && mode != LAYOUT_KEYS && mode != LAYOUT_SCALES
+                && mode != LAYOUT_CONTROL_EDITOR) {
+            throw new IllegalArgumentException("Unknown layout edit mode: " + mode);
+        }
+        boolean leavingEdit = layoutEditMode != LAYOUT_EOF && mode == LAYOUT_EOF;
+        if (layoutEditMode != mode) {
+            releaseKeys();
+        }
+        if (leavingEdit) {
+            ensureFireOutsideNavigation();
+            notifyLayoutChanged();
         }
         layoutEditMode = mode;
-        switch (mode) {
-            case LAYOUT_SCALES:
-                editedIndex = 0;
-                highlightGroup(0);
-                break;
-            default:
-                highlightGroup(-1);
-                break;
+        editedIndex = -1;
+        resizeEditing = false;
+        if (mode == LAYOUT_SCALES) {
+            highlightGroup(0);
+        } else {
+            highlightGroup(-1);
         }
         show();
+        repaint();
+    }
+
+    /** Enters the per-control move and resize editor. */
+    public void showControlEditor() {
+        setLayoutEditMode(LAYOUT_CONTROL_EDITOR);
+    }
+
+    /** Ends layout editing and persists the finished layout through the listener. */
+    public void finishControlEditor() {
+        setLayoutEditMode(LAYOUT_EOF);
+    }
+
+    public void setNavigationMode(int mode) {
+        if (mode != NAVIGATION_DPAD && mode != NAVIGATION_JOYSTICK) {
+            throw new IllegalArgumentException("Unknown navigation mode: " + mode);
+        }
+        if (navigationMode == mode) {
+            return;
+        }
+        releaseKeys();
+        navigationMode = mode;
+        ensureFireOutsideNavigation();
+        repaint();
+        notifyLayoutChanged();
+    }
+
+    public int getNavigationMode() {
+        return navigationMode;
+    }
+
+    /** Sets uniform key opacity, preserving each configured RGB color. */
+    public void setAlpha(int alpha) {
+        int clampedAlpha = Math.max(0, Math.min(255, alpha));
+        for (int i = 0; i < colors.length; i++) {
+            colors[i] = (clampedAlpha << 24) | (colors[i] & 0x00FFFFFF);
+        }
+        repaint();
+        notifyLayoutChanged();
+    }
+
+    public int getAlpha() {
+        return (colors[BACKGROUND] >>> 24) & 0xFF;
     }
 
     private void resizeKey(int key, float size) {
-        keypad[key].resize(key == KEY_SPACE ? size * SPACE_KEY_COLUMNS : size, size);
+        float adjustedSize = size * individualKeyScales[key];
+        keypad[key].resize(key == KEY_SPACE ? adjustedSize * SPACE_KEY_COLUMNS : adjustedSize, adjustedSize);
         snapValid[key] = false;
     }
 
@@ -942,7 +1142,7 @@ public class VirtualKeyboard implements Overlay, Runnable {
         landscape = width > height;
         float maxSize = Math.max(screen.width(), screen.height());
         float minSize = Math.min(screen.width(), screen.height());
-        boolean nonWide = maxSize / minSize < 2;
+        boolean nonWide = maxSize / Math.max(1f, minSize) < 2;
         snapRadius = keyScales[0];
         // The letter keys are small; they stay out so the other keys keep their snap distance.
         for (int i = 1; i < SCALE_LETTERS; i++) {
@@ -955,6 +1155,14 @@ public class VirtualKeyboard implements Overlay, Runnable {
         } else {
             keySize = minSize / 6.5F;
         }
+        minimumKeySize = Math.min(keySize, Math.max(minControlSize, minSize * 0.04f));
+        float maxControlWidth = screen.width();
+        for (int key = 0; key < individualKeyScales.length; key++) {
+            float baseSize = baseKeySize(key);
+            float maxKeyWidth = key == KEY_SPACE ? maxControlWidth / SPACE_KEY_COLUMNS : maxControlWidth;
+            individualKeyScales[key] = VirtualControlGeometry.clampScale(individualKeyScales[key],
+                    baseSize, minimumKeySize, Math.max(minimumKeySize, Math.min(maxKeyWidth, screen.height())));
+        }
         snapRadius = keySize * snapRadius / 4;
         for (int group = 0; group < keyScaleGroups.length; group++) {
             resizeKeyGroup(group);
@@ -963,14 +1171,126 @@ public class VirtualKeyboard implements Overlay, Runnable {
         repaint();
     }
 
-    public void paint(Canvas canvas) {
-        if (visible) {
-            for (VirtualKey key : keypad) {
-                if (key.visible) {
-                    key.paint(canvas);
+    private RectF navigationBounds() {
+        RectF bounds = new RectF(keypad[NAV_KEY_IDS[0]].getRect());
+        for (int i = 1; i < NAV_KEY_IDS.length; i++) {
+            bounds.union(keypad[NAV_KEY_IDS[i]].getRect());
+        }
+        return bounds;
+    }
+
+    private void drawJoystick(Canvas canvas) {
+        RectF bounds = navigationBounds();
+        float radius = Math.min(bounds.width(), bounds.height()) * 0.49f;
+        if (radius <= 0f) {
+            return;
+        }
+        float cx = bounds.centerX();
+        float cy = bounds.centerY();
+        navigationPaint.setColor(colors[BACKGROUND]);
+        navigationOutlinePaint.setColor(colors[OUTLINE]);
+        canvas.drawCircle(cx, cy, radius, navigationPaint);
+        canvas.drawCircle(cx, cy, radius, navigationOutlinePaint);
+
+        String[] arrows = {
+                ARROW_UP, ARROW_UP_RIGHT, ARROW_RIGHT, ARROW_DOWN_RIGHT,
+                ARROW_DOWN, ARROW_DOWN_LEFT, ARROW_LEFT, ARROW_UP_LEFT
+        };
+        float arrowRadius = radius * 0.68f;
+        float originalTextSize = textPaint.getTextSize();
+        textPaint.setTextSize(Math.max(14f, radius * 0.38f));
+        for (int i = 0; i < NAV_DIRECTION_COUNT; i++) {
+            double angle = Math.toRadians(i * 45f - 90f);
+            float x = cx + (float) Math.cos(angle) * arrowRadius;
+            float y = cy + (float) Math.sin(angle) * arrowRadius - textCenterOffset;
+            textPaint.setColor(keypad[NAV_KEY_IDS[i]].selected
+                    ? colors[FOREGROUND_SELECTED] : colors[FOREGROUND]);
+            canvas.drawText(arrows[i], x, y, textPaint);
+        }
+        textPaint.setTextSize(originalTextSize);
+
+        if (joystickPointers.isEmpty()) {
+            navigationPaint.setColor(colors[BACKGROUND_SELECTED]);
+            canvas.drawCircle(cx, cy, radius * 0.28f, navigationPaint);
+        } else {
+            navigationPaint.setColor(colors[BACKGROUND_SELECTED]);
+            for (PointF point : joystickPointers.values()) {
+                float dx = point.x - cx;
+                float dy = point.y - cy;
+                float distance = (float) Math.sqrt(dx * dx + dy * dy);
+                float maxDistance = radius * 0.48f;
+                if (distance > maxDistance && distance > 0f) {
+                    dx *= maxDistance / distance;
+                    dy *= maxDistance / distance;
                 }
+                canvas.drawCircle(cx + dx, cy + dy, radius * 0.28f, navigationPaint);
             }
         }
+    }
+
+    public void paint(Canvas canvas) {
+        if (!visible) {
+            return;
+        }
+        boolean showJoystick = navigationMode == NAVIGATION_JOYSTICK
+                && layoutEditMode != LAYOUT_KEYS
+                && layoutEditMode != LAYOUT_SCALES;
+        if (showJoystick) {
+            drawJoystick(canvas);
+        }
+        for (int i = 0; i < keypad.length; i++) {
+            VirtualKey key = keypad[i];
+            if (key.visible && !(showJoystick && isNavigationKey(i))) {
+                key.paint(canvas);
+            }
+        }
+        if (layoutEditMode == LAYOUT_CONTROL_EDITOR && navigationMode == NAVIGATION_JOYSTICK) {
+            RectF bounds = getNavigationBounds();
+            navigationOutlinePaint.setColor(0xE0FFFFFF);
+            canvas.drawOval(bounds, navigationOutlinePaint);
+            float handleRadius = Math.max(8f, Math.min(bounds.width(), bounds.height()) * 0.11f);
+            navigationPaint.setColor(0xE040B8FF);
+            canvas.drawCircle(bounds.right, bounds.bottom, handleRadius, navigationPaint);
+            navigationOutlinePaint.setColor(0xFFFFFFFF);
+            canvas.drawCircle(bounds.right, bounds.bottom, handleRadius, navigationOutlinePaint);
+        } else if (layoutEditMode == LAYOUT_CONTROL_EDITOR && editedIndex >= 0) {
+            RectF rect = keypad[editedIndex].getRect();
+            navigationOutlinePaint.setColor(0xE0FFFFFF);
+            canvas.drawRoundRect(rect, Math.max(4, keypad[editedIndex].corners),
+                    Math.max(4, keypad[editedIndex].corners), navigationOutlinePaint);
+            float handleRadius = Math.max(8f, Math.min(rect.width(), rect.height()) * 0.14f);
+            navigationPaint.setColor(0xE040B8FF);
+            canvas.drawCircle(rect.right, rect.bottom, handleRadius, navigationPaint);
+            navigationOutlinePaint.setColor(0xFFFFFFFF);
+            canvas.drawCircle(rect.right, rect.bottom, handleRadius, navigationOutlinePaint);
+        }
+        if (layoutEditMode != LAYOUT_EOF && screen != null) {
+            String hint = layoutEditMode == LAYOUT_CONTROL_EDITOR
+                    ? "EDIT CONTROLS · drag to move / corner to resize"
+                    : "LAYOUT EDIT · drag controls, choose Done to save";
+            float maxWidth = Math.max(40f, screen.width() - 20f);
+            float textSize = editorHintTextPaint.getTextSize();
+            editorHintTextPaint.setTextSize(Math.min(textSize, textSize * maxWidth
+                    / Math.max(1f, editorHintTextPaint.measureText(hint))));
+            float textWidth = editorHintTextPaint.measureText(hint);
+            float centerX = screen.centerX();
+            float top = screen.top + 8f;
+            RectF badge = new RectF(centerX - textWidth / 2f - 10f, top,
+                    centerX + textWidth / 2f + 10f, top + editorHintTextPaint.getTextSize() + 14f);
+            canvas.drawRoundRect(badge, 10f, 10f, editorHintPaint);
+            canvas.drawText(hint, centerX, top + editorHintTextPaint.getTextSize() + 3f,
+                    editorHintTextPaint);
+            editorHintTextPaint.setTextSize(textSize);
+        }
+    }
+
+    private boolean isNavigationKey(int keyId) {
+        for (int navKeyId : NAV_KEY_IDS) {
+            if (navKeyId == keyId) {
+                return true;
+            }
+        }
+        return false;
     }
 
     protected void repaint() {
@@ -980,20 +1300,224 @@ public class VirtualKeyboard implements Overlay, Runnable {
         }
     }
 
-    /**
-     * Check if we have processed the pointer touch.
-     * <p>
-     * The pointer touch is not processed if it is on the virtual screen:
-     * in this case, it will be handled by the midlet.
-     * But clicking outside the virtual screen is not transmitted
-     * to the midlet for optimization purposes.
-     *
-     * @param x the touch coordinates
-     * @param y the touch coordinates
-     * @return true, if the touch point is on the virtual screen
-     */
     private boolean checkPointerHandled(float x, float y) {
-        return !virtualScreen.contains(x, y);
+        return virtualScreen == null || !virtualScreen.contains(x, y);
+    }
+
+    private int findKeyAt(float x, float y) {
+        if (navigationMode == NAVIGATION_JOYSTICK && keypad[KEY_FIRE].contains(x, y)) return KEY_FIRE;
+        for (int i = 0; i < keypad.length; i++) {
+            if (navigationMode == NAVIGATION_JOYSTICK && layoutEditMode == LAYOUT_EOF && isNavigationKey(i)) continue;
+            if (keypad[i].contains(x, y)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private boolean isResizeHandle(RectF rect, float x, float y) {
+        float handle = Math.max(18f, Math.min(rect.width(), rect.height()) * 0.28f);
+        float dx = rect.right - x;
+        float dy = rect.bottom - y;
+        return dx >= 0f && dy >= 0f && dx <= handle && dy <= handle;
+    }
+
+    private float baseKeySize(int key) {
+        for (int group = 0; group < keyScaleGroups.length; group++) {
+            for (int groupKey : keyScaleGroups[group]) {
+                if (groupKey == key) {
+                    return keySize * keyScales[group];
+                }
+            }
+        }
+        return keySize;
+    }
+
+    private boolean moveControlTo(int index, float x, float y) {
+        if (index < 0 || screen == null) {
+            return false;
+        }
+        RectF rect = keypad[index].getRect();
+        float left = VirtualControlGeometry.clampPosition(x - offsetX, rect.width(), screen.width());
+        float top = VirtualControlGeometry.clampPosition(y - offsetY, rect.height(), screen.height());
+        rect.offsetTo(left, top);
+        snapModes[index] = RectSnap.NO_SNAP;
+        for (int i = 0; i < keypad.length; i++) {
+            if (i != index && keypad[i].isVisible() && findSnap(index, i)) {
+                break;
+            }
+        }
+        if (snapModes[index] == RectSnap.NO_SNAP) {
+            snapModes[index] = RectSnap.getSnap(rect, screen, snapOffsets[index]);
+            snapOrigins[index] = SCREEN;
+            if (Math.abs(snapOffsets[index].x) <= snapRadius) {
+                snapOffsets[index].x = 0;
+            }
+            if (Math.abs(snapOffsets[index].y) <= snapRadius) {
+                snapOffsets[index].y = 0;
+            }
+        }
+        snapValid[index] = false;
+        snapKey(index, 0);
+        snapKeys();
+        repaint();
+        return true;
+    }
+
+    private boolean resizeControl(int index, float x, float y) {
+        if (index < 0 || screen == null) {
+            return false;
+        }
+        float baseSize = baseKeySize(index);
+        float deltaX = x - offsetX;
+        float deltaY = y - offsetY;
+        float scale = prevScale + Math.max(deltaX, deltaY) / Math.max(1f, baseSize);
+        float maxKeyWidth = index == KEY_SPACE ? screen.width() / SPACE_KEY_COLUMNS : screen.width();
+        float maxSize = Math.max(minimumKeySize,
+                Math.min(maxKeyWidth, screen.height()));
+        individualKeyScales[index] = VirtualControlGeometry.clampScale(scale, baseSize,
+                minimumKeySize, maxSize);
+        resizeKey(index, baseSize);
+        snapKeys();
+        repaint();
+        return true;
+    }
+
+    private void beginJoystickGroupEdit(int pointer, float x, float y) {
+        editingJoystickGroup = true;
+        editedIndex = -1;
+        editorPointerId = pointer;
+        capturedPointers.add(pointer);
+        joystickEditStartBounds = getNavigationBounds();
+        resizeEditing = isResizeHandle(joystickEditStartBounds, x, y);
+        offsetX = resizeEditing ? x : x - joystickEditStartBounds.left;
+        offsetY = resizeEditing ? y : y - joystickEditStartBounds.top;
+        for (int i = 0; i < NAV_DIRECTION_COUNT; i++) {
+            int key = NAV_KEY_IDS[i];
+            joystickEditStartRects[i] = new RectF(keypad[key].getRect());
+            joystickEditStartScales[i] = individualKeyScales[key];
+        }
+        highlightGroup(-1);
+        repaint();
+    }
+
+    private void anchorKeyToScreen(int key) {
+        RectF rect = keypad[key].getRect();
+        rect.offsetTo(VirtualControlGeometry.clampPosition(rect.left, rect.width(), screen.width()),
+                VirtualControlGeometry.clampPosition(rect.top, rect.height(), screen.height()));
+        snapOrigins[key] = SCREEN;
+        snapModes[key] = RectSnap.getSnap(rect, screen, snapOffsets[key]);
+        snapValid[key] = false;
+    }
+
+    private boolean moveJoystickGroup(float x, float y) {
+        if (screen == null || joystickEditStartBounds == null) {
+            return false;
+        }
+        float dx = x - offsetX - joystickEditStartBounds.left;
+        float dy = y - offsetY - joystickEditStartBounds.top;
+        float minDx = screen.left - joystickEditStartBounds.left;
+        float maxDx = screen.right - joystickEditStartBounds.right;
+        float minDy = screen.top - joystickEditStartBounds.top;
+        float maxDy = screen.bottom - joystickEditStartBounds.bottom;
+        dx = Math.max(minDx, Math.min(maxDx, dx));
+        dy = Math.max(minDy, Math.min(maxDy, dy));
+        for (int i = 0; i < NAV_DIRECTION_COUNT; i++) {
+            int key = NAV_KEY_IDS[i];
+            RectF rect = keypad[key].getRect();
+            rect.set(joystickEditStartRects[i]);
+            rect.offset(dx, dy);
+            anchorKeyToScreen(key);
+        }
+        snapKeys();
+        repaint();
+        return true;
+    }
+
+    private boolean resizeJoystickGroup(float x, float y) {
+        if (screen == null || joystickEditStartBounds == null) {
+            return false;
+        }
+        float dimension = Math.max(1f, Math.max(joystickEditStartBounds.width(),
+                joystickEditStartBounds.height()));
+        float requestedFactor = 1f + Math.max(x - offsetX, y - offsetY) / dimension;
+        float minFactor = 0.1f;
+        for (int i = 0; i < NAV_DIRECTION_COUNT; i++) {
+            RectF rect = joystickEditStartRects[i];
+            minFactor = Math.max(minFactor, minimumKeySize / Math.max(1f, Math.min(rect.width(), rect.height())));
+        }
+        float maxFactor = Math.min(screen.width() / Math.max(1f, joystickEditStartBounds.width()),
+                screen.height() / Math.max(1f, joystickEditStartBounds.height()));
+        float factor = Math.max(minFactor, Math.min(maxFactor, requestedFactor));
+        float centerX = joystickEditStartBounds.centerX();
+        float centerY = joystickEditStartBounds.centerY();
+        for (int i = 0; i < NAV_DIRECTION_COUNT; i++) {
+            int key = NAV_KEY_IDS[i];
+            RectF start = joystickEditStartRects[i];
+            float width = start.width() * factor;
+            float height = start.height() * factor;
+            float keyCenterX = centerX + (start.centerX() - centerX) * factor;
+            float keyCenterY = centerY + (start.centerY() - centerY) * factor;
+            keypad[key].getRect().set(keyCenterX - width / 2f, keyCenterY - height / 2f,
+                    keyCenterX + width / 2f, keyCenterY + height / 2f);
+            float baseSize = baseKeySize(key);
+            float maxKeyWidth = Math.min(screen.width(), screen.height());
+            individualKeyScales[key] = VirtualControlGeometry.clampScale(
+                    joystickEditStartScales[i] * factor, baseSize, minimumKeySize, maxKeyWidth);
+            anchorKeyToScreen(key);
+        }
+        snapKeys();
+        repaint();
+        return true;
+    }
+
+    private void ensureFireOutsideNavigation() {
+        if (navigationMode != NAVIGATION_JOYSTICK || screen == null || !keypad[KEY_FIRE].isVisible()) return;
+        RectF fire = keypad[KEY_FIRE].getRect(), navigation = getNavigationBounds();
+        if (!RectF.intersects(fire, navigation)) return;
+        java.util.ArrayList<float[]> obstacles = new java.util.ArrayList<>();
+        obstacles.add(new float[]{navigation.left,navigation.top,navigation.right,navigation.bottom});
+        for (int i=0;i<keypad.length;i++) if (i!=KEY_FIRE && !isNavigationKey(i) && keypad[i].isVisible()) {
+            RectF r=keypad[i].getRect();obstacles.add(new float[]{r.left,r.top,r.right,r.bottom});
+        }
+        float[] position=VirtualControlGeometry.findFreePosition(fire.left,fire.top,fire.width(),fire.height(),
+                screen.width(),screen.height(),obstacles.toArray(new float[0][]));
+        if (position!=null) {fire.offsetTo(position[0],position[1]);anchorKeyToScreen(KEY_FIRE);}
+    }
+
+    private RectF getNavigationBounds() {
+        RectF bounds = new RectF(keypad[NAV_KEY_IDS[0]].getRect());
+        for (int i = 1; i < NAV_KEY_IDS.length; i++) {
+            bounds.union(keypad[NAV_KEY_IDS[i]].getRect());
+        }
+        return bounds;
+    }
+
+    private boolean updateJoystickPointer(int pointer, float x, float y) {
+        RectF bounds = getNavigationBounds();
+        if (!bounds.contains(x, y)) {
+            releasePointerKey(pointer);
+            joystickPointers.put(pointer, new PointF(bounds.centerX(), bounds.centerY()));
+            repaint();
+            return capturedPointers.contains(pointer);
+        }
+        capturedPointers.add(pointer);
+        float radius = Math.max(1f, Math.min(bounds.width(), bounds.height()) * 0.5f);
+        float dx = (x - bounds.centerX()) / radius;
+        float dy = (y - bounds.centerY()) / radius;
+        int direction = VirtualControlGeometry.directionFromDelta(dx, dy, JOYSTICK_DEAD_ZONE);
+        if (direction == VirtualControlGeometry.CENTER) {
+            releasePointerKey(pointer);
+            joystickPointers.put(pointer, new PointF(bounds.centerX(), bounds.centerY()));
+        } else {
+            VirtualKey directionKey = keypad[NAV_KEY_IDS[direction]];
+            if (associatedKeys.get(pointer) != directionKey) {
+                startPointerKey(pointer, directionKey);
+            }
+            joystickPointers.put(pointer, new PointF(x, y));
+        }
+        repaint();
+        return true;
     }
 
     @Override
@@ -1001,56 +1525,75 @@ public class VirtualKeyboard implements Overlay, Runnable {
         if (skip) {
             return checkPointerHandled(x, y);
         }
+        if (layoutEditMode != LAYOUT_EOF && editorPointerId != -1 && editorPointerId != pointer) {
+            capturedPointers.add(pointer);
+            return true;
+        }
 
         switch (layoutEditMode) {
             case LAYOUT_EOF:
-                if (pointer > associatedKeys.length) {
-                    return checkPointerHandled(x, y);
+                if (navigationMode == NAVIGATION_JOYSTICK && !keypad[KEY_FIRE].contains(x, y)
+                        && getNavigationBounds().contains(x, y)) {
+                    vibrate();
+                    return updateJoystickPointer(pointer, x, y);
                 }
-                for (VirtualKey aKeypad : keypad) {
-                    if (aKeypad.contains(x, y)) {
-                        vibrate();
-                        associatedKeys[pointer] = aKeypad;
-                        aKeypad.setSelected(true);
-                        Emulator.pressKey(associatedKeys[pointer].getKeyCode(), 0);
-                        if (associatedKeys[pointer].getSecondKeyCode() != 0) {
-                            Emulator.pressKey(associatedKeys[pointer].getSecondKeyCode(), 0);
-                        }
-                        repaint();
-                        return true;
-                    }
+                int keyIndex = findKeyAt(x, y);
+                if (keyIndex >= 0) {
+                    vibrate();
+                    startPointerKey(pointer, keypad[keyIndex]);
+                    return true;
                 }
                 break;
             case LAYOUT_KEYS:
-                editedIndex = -1;
-                for (int i = 0; i < keypad.length; i++) {
-                    if (keypad[i].contains(x, y)) {
-                        editedIndex = i;
-                        RectF rect = keypad[i].getRect();
+            case LAYOUT_CONTROL_EDITOR:
+                if (layoutEditMode == LAYOUT_CONTROL_EDITOR
+                        && navigationMode == NAVIGATION_JOYSTICK
+                        && !keypad[KEY_FIRE].contains(x, y)
+                        && getNavigationBounds().contains(x, y)) {
+                    beginJoystickGroupEdit(pointer, x, y);
+                    return true;
+                }
+                editedIndex = findKeyAt(x, y);
+                if (editedIndex >= 0) {
+                    capturedPointers.add(pointer);
+                    editorPointerId = pointer;
+                    RectF rect = keypad[editedIndex].getRect();
+                    resizeEditing = layoutEditMode == LAYOUT_CONTROL_EDITOR && isResizeHandle(rect, x, y);
+                    if (resizeEditing) {
+                        offsetX = x;
+                        offsetY = y;
+                        prevScale = individualKeyScales[editedIndex];
+                    } else {
                         offsetX = x - rect.left;
                         offsetY = y - rect.top;
-                        break;
                     }
+                    keypad[editedIndex].setSelected(true);
+                    repaint();
+                    return true;
                 }
-                break;
+                return checkPointerHandled(x, y);
             case LAYOUT_SCALES:
                 int index = -1;
                 for (int group = 0; group < keyScaleGroups.length && index < 0; group++) {
-                    for (int key = 0; key < keyScaleGroups[group].length && index < 0; key++) {
-                        if (keypad[keyScaleGroups[group][key]].contains(x, y)) {
+                    for (int key : keyScaleGroups[group]) {
+                        if (keypad[key].contains(x, y)) {
                             index = group;
+                            break;
                         }
                     }
                 }
                 if (index >= 0) {
                     editedIndex = index;
+                    editorPointerId = pointer;
+                    capturedPointers.add(pointer);
                     highlightGroup(index);
+                    offsetX = x;
+                    offsetY = y;
+                    prevScale = keyScales[editedIndex];
                     repaint();
+                    return true;
                 }
-                offsetX = x;
-                offsetY = y;
-                prevScale = keyScales[editedIndex];
-                break;
+                return checkPointerHandled(x, y);
         }
         return checkPointerHandled(x, y);
     }
@@ -1062,107 +1605,100 @@ public class VirtualKeyboard implements Overlay, Runnable {
         }
         switch (layoutEditMode) {
             case LAYOUT_EOF:
-                if (pointer > associatedKeys.length) {
-                    return checkPointerHandled(x, y);
+                if (navigationMode == NAVIGATION_JOYSTICK && joystickPointers.containsKey(pointer)) {
+                    return updateJoystickPointer(pointer, x, y);
                 }
-                if (associatedKeys[pointer] == null) {
-                    return pointerPressed(pointer, x, y);
-                } else if (!associatedKeys[pointer].contains(x, y)) {
-                    Emulator.pressKey(associatedKeys[pointer].getKeyCode(), 1);
-                    if (associatedKeys[pointer].getSecondKeyCode() != 0) {
-                        Emulator.pressKey(associatedKeys[pointer].getSecondKeyCode(), 1);
-                    }
-                    associatedKeys[pointer].setSelected(false);
-                    associatedKeys[pointer] = null;
-                    repaint();
-                    pointerPressed(pointer, x, y);
-
+                VirtualKey currentKey = associatedKeys.get(pointer);
+                if (currentKey == null) {
+                    boolean wasCaptured = capturedPointers.contains(pointer);
+                    return pointerPressed(pointer, x, y) || wasCaptured;
+                }
+                if (currentKey.contains(x, y)) {
                     return true;
                 }
-                break;
+                int keyIndex = findKeyAt(x, y);
+                if (keyIndex >= 0) {
+                    startPointerKey(pointer, keypad[keyIndex]);
+                    return true;
+                }
+                releasePointerKey(pointer);
+                return capturedPointers.contains(pointer) || checkPointerHandled(x, y);
+            case LAYOUT_CONTROL_EDITOR:
+                if (editingJoystickGroup && editorPointerId == pointer) {
+                    return resizeEditing ? resizeJoystickGroup(x, y) : moveJoystickGroup(x, y);
+                }
+                if (editedIndex >= 0 && editorPointerId == pointer) {
+                    if (resizeEditing) {
+                        return resizeControl(editedIndex, x, y);
+                    }
+                    return moveControlTo(editedIndex, x, y);
+                }
+                return capturedPointers.contains(pointer) || checkPointerHandled(x, y);
             case LAYOUT_KEYS:
-                if (editedIndex >= 0) {
-                    RectF rect = keypad[editedIndex].getRect();
-                    rect.offsetTo(x - offsetX, y - offsetY);
-                    snapModes[editedIndex] = RectSnap.NO_SNAP;
-                    for (int i = 0; i < keypad.length; i++) {
-                        if (i != editedIndex && keypad[i].isVisible() && findSnap(editedIndex, i)) {
-                            break;
+                if (editedIndex >= 0 && editorPointerId == pointer) {
+                    return moveControlTo(editedIndex, x, y);
+                }
+                return capturedPointers.contains(pointer) || checkPointerHandled(x, y);
+            case LAYOUT_SCALES:
+                if (editedIndex >= 0 && editorPointerId == pointer) {
+                    float dx = x - offsetX;
+                    float dy = offsetY - y;
+                    float delta = Math.abs(dx) > Math.abs(dy) ? dx : dy;
+                    float scale = prevScale + delta / Math.max(screen.width(), screen.height());
+                    if (Math.abs(1 - scale) <= SCALE_SNAP_RADIUS) {
+                        scale = 1;
+                    } else {
+                        for (int i = 0; i < keyScales.length; i++) {
+                            if (i != editedIndex && Math.abs(keyScales[i] - scale) <= SCALE_SNAP_RADIUS) {
+                                scale = keyScales[i];
+                                break;
+                            }
                         }
                     }
-                    if (snapModes[editedIndex] == RectSnap.NO_SNAP) {
-                        snapModes[editedIndex] = RectSnap.getSnap(rect, screen, snapOffsets[editedIndex]);
-                        snapOrigins[editedIndex] = SCREEN;
-                        if (Math.abs(snapOffsets[editedIndex].x) <= snapRadius) {
-                            snapOffsets[editedIndex].x = 0;
-                        }
-                        if (Math.abs(snapOffsets[editedIndex].y) <= snapRadius) {
-                            snapOffsets[editedIndex].y = 0;
-                        }
-                    }
-                    snapKey(editedIndex, 0);
+                    float minScale = minimumKeySize / Math.max(1f, keySize);
+                    keyScales[editedIndex] = VirtualControlGeometry.clamp(scale, minScale, 3f);
+                    resizeKeyGroup(editedIndex);
                     snapKeys();
                     repaint();
+                    return true;
                 }
-                break;
-            case LAYOUT_SCALES:
-                float dx = x - offsetX;
-                float dy = offsetY - y;
-                float delta;
-                if (Math.abs(dx) > Math.abs(dy)) {
-                    delta = dx;
-                } else {
-                    delta = dy;
-                }
-                float scale = prevScale + delta / Math.max(screen.width(), screen.height());
-                if (Math.abs(1 - scale) <= SCALE_SNAP_RADIUS) {
-                    scale = 1;
-                } else {
-                    for (int i = 0; i < keyScales.length; i++) {
-                        if (i != editedIndex && Math.abs(keyScales[i] - scale) <= SCALE_SNAP_RADIUS) {
-                            scale = keyScales[i];
-                            break;
-                        }
-                    }
-                }
-                keyScales[editedIndex] = scale;
-                resizeKeyGroup(editedIndex);
-                snapKeys();
-                repaint();
-                break;
+                return capturedPointers.contains(pointer) || checkPointerHandled(x, y);
         }
         return checkPointerHandled(x, y);
     }
 
     @Override
     public boolean pointerReleased(int pointer, float x, float y) {
+        boolean hadKey = associatedKeys.containsKey(pointer);
+        boolean wasCaptured = capturedPointers.remove(pointer);
+        releasePointerKey(pointer);
         if (skip) {
             skip = false;
-            return checkPointerHandled(x, y);
+            return hadKey || wasCaptured || checkPointerHandled(x, y);
         }
-        if (layoutEditMode == LAYOUT_EOF) {
-            if (pointer > associatedKeys.length) {
-                return checkPointerHandled(x, y);
+        boolean wasEditing = editorPointerId == pointer
+                && (editedIndex >= 0 || editingJoystickGroup);
+        if (wasEditing) {
+            if (layoutEditMode == LAYOUT_SCALES) {
+                highlightGroup(-1);
+            } else if (editedIndex >= 0) {
+                keypad[editedIndex].setSelected(false);
             }
-            if (associatedKeys[pointer] != null) {
-                Emulator.pressKey(associatedKeys[pointer].getKeyCode(), 1);
-                if (associatedKeys[pointer].getSecondKeyCode() != 0) {
-                    Emulator.pressKey(associatedKeys[pointer].getSecondKeyCode(), 1);
-                }
-                associatedKeys[pointer].setSelected(false);
-                associatedKeys[pointer] = null;
-                repaint();
-
-                return true;
-            }
-        } else if (layoutEditMode == LAYOUT_KEYS) {
             editedIndex = -1;
+            editingJoystickGroup = false;
+            joystickEditStartBounds = null;
+            editorPointerId = -1;
+            resizeEditing = false;
+            repaint();
         }
-        return checkPointerHandled(x, y);
+        return wasEditing || hadKey || wasCaptured || checkPointerHandled(x, y);
     }
 
     @Override
     public void show() {
+        if (disposed) {
+            return;
+        }
         synchronized (waiter) {
             if (hiding) {
                 hider.interrupt();
@@ -1174,36 +1710,52 @@ public class VirtualKeyboard implements Overlay, Runnable {
 
     @Override
     public void hide() {
-        if (delay > 0 && obscuresVirtualScreen) {
+        if (!disposed && delay > 0 && obscuresVirtualScreen) {
             synchronized (waiter) {
                 waiter.notifyAll();
             }
         }
     }
 
+    /** Releases all active input and stops the background visibility thread. */
+    public void dispose() {
+        if (disposed) {
+            return;
+        }
+        releaseKeys();
+        disposed = true;
+        visible = false;
+        overlayView = null;
+        hider.interrupt();
+    }
+
     @Override
     public void run() {
-        try {
-            while (true) {
+        while (!disposed) {
+            try {
                 synchronized (waiter) {
                     hiding = false;
                     waiter.notifyAll();
                     waiter.wait();
+                    if (disposed) {
+                        break;
+                    }
                     hiding = true;
                 }
-                try {
-                    if (delay > 0) {
-                        Thread.sleep(delay);
-                    }
-                    visible = false;
-                    skip = true;
-                    repaint();
-                } catch (InterruptedException ie) {
-                    ie.printStackTrace();
+                if (delay > 0) {
+                    Thread.sleep(delay);
+                }
+                if (disposed) {
+                    break;
+                }
+                visible = false;
+                skip = true;
+                repaint();
+            } catch (InterruptedException interrupted) {
+                if (disposed) {
+                    break;
                 }
             }
-        } catch (InterruptedException ie) {
-            ie.printStackTrace();
         }
     }
 

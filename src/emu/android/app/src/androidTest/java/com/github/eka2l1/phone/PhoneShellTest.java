@@ -23,12 +23,28 @@ public class PhoneShellTest {
     private void layout(PhoneShellLayout shell,int w,int h){
         shell.measure(View.MeasureSpec.makeMeasureSpec(w,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(h,View.MeasureSpec.EXACTLY));shell.layout(0,0,w,h);
     }
+    @Test public void framelessModelsUseTheWholeAreaAndPassThroughKeyTouches(){ui(()->{
+        for(PhoneModel model:new PhoneModel[]{PhoneModel.N73,PhoneModel.QD,PhoneModel.N8,PhoneModel.ULTRA,PhoneModel.N5320}){
+            PhoneShellLayout shell=new PhoneShellLayout(context());shell.setFrameEnabled(false);shell.setModel(model);
+            View child=new View(context());shell.addView(child);List<String> events=new ArrayList<>();
+            shell.setKeyListener((code,down)->events.add(code+":"+down));
+            for(int[] size:new int[][]{{1080,2400},{2400,1080}}){
+                layout(shell,size[0],size[1]);
+                assertEquals(size[0],child.getWidth());assertEquals(size[1],child.getHeight());
+                assertEquals(1f,child.getScaleX(),0f);assertEquals(1f,child.getScaleY(),0f);
+                MotionEvent touch=event(MotionEvent.ACTION_DOWN,100,742);
+                try{assertFalse(shell.onInterceptTouchEvent(touch));assertFalse(shell.onTouchEvent(touch));}
+                finally{touch.recycle();}
+                assertTrue(events.isEmpty());
+            }
+        }
+    });}
     @Test public void familyOrientationAndLcdContainment(){ui(()->{
         for(PhoneModel family:new PhoneModel[]{PhoneModel.N73,PhoneModel.QD,PhoneModel.N8}){
-            PhoneShellLayout shell=new PhoneShellLayout(context());View child=new View(context());shell.addView(child);shell.setScaledUi(true);shell.setModel(family);
+            PhoneShellLayout shell=new PhoneShellLayout(context());shell.setFrameEnabled(true);shell.setOrientationMode("portrait");View child=new View(context());shell.addView(child);shell.setScaledUi(true);shell.setModel(family);
             for(int[] size:new int[][]{{1080,2400},{2400,1080}}){
                 if(family==PhoneModel.QD&&size[0]<size[1])continue;
-                layout(shell,size[0],size[1]);PhoneModel m=family.oriented(size[0]>size[1]);assertEquals(m,shell.getModel());
+                shell.setOrientationMode(size[0]>size[1]?"landscape":"portrait");layout(shell,size[0],size[1]);PhoneModel m=family.oriented(size[0]>size[1]);assertEquals(m,shell.getModel());
                 Rect lcd=shell.getScreenBoundsOnScreen();assertTrue(lcd.left>=0&&lcd.top>=0&&lcd.right<=size[0]&&lcd.bottom<=size[1]);
                 assertEquals(lcd.width(),Math.round(child.getMeasuredWidth()*child.getScaleX()),2);
                 assertEquals(lcd.height(),Math.round(child.getMeasuredHeight()*child.getScaleY()),2);
@@ -126,7 +142,7 @@ public class PhoneShellTest {
     @Test public void everyReferenceKeyPressesAndReleases()throws Exception{
         for(PhoneModel model:new PhoneModel[]{PhoneModel.N73,PhoneModel.QD,PhoneModel.N86_MEDIA,PhoneModel.N8,PhoneModel.N8_LANDSCAPE}){
             JSONArray source=keys(model.asset);ui(()->{
-                PhoneShellLayout shell=new PhoneShellLayout(context());shell.setModel(model);layout(shell,(int)model.width,(int)model.height);
+                PhoneShellLayout shell=new PhoneShellLayout(context());shell.setFrameEnabled(true);shell.setOrientationMode("portrait");shell.setOrientationMode(model.width>model.height?"landscape":"portrait");shell.setModel(model);layout(shell,(int)model.width,(int)model.height);
                 List<String> events=new ArrayList<>();shell.setKeyListener((code,down)->events.add(code+":"+down));
                 try{for(int i=0;i<source.length();i++){JSONObject key=source.getJSONObject(i);JSONArray a=key.getJSONArray("bounds");float x=(float)(a.getDouble(0)+a.getDouble(2))/2,y=(float)(a.getDouble(1)+a.getDouble(3))/2;
                     if(model==PhoneModel.N8_LANDSCAPE){float oldX=x;x=850-y;y=oldX;}
@@ -137,7 +153,7 @@ public class PhoneShellTest {
         }
     }
     @Test public void multitouchDragCancelAndRotationRelease(){ui(()->{
-        PhoneShellLayout shell=new PhoneShellLayout(context());shell.setModel(PhoneModel.N73);layout(shell,430,932);
+        PhoneShellLayout shell=new PhoneShellLayout(context());shell.setFrameEnabled(true);shell.setOrientationMode("portrait");shell.setModel(PhoneModel.N73);layout(shell,430,932);
         List<String> events=new ArrayList<>();shell.setKeyListener((code,down)->events.add(code+":"+down));
         send(shell,MotionEvent.ACTION_DOWN,100,742);
         send(shell,MotionEvent.ACTION_POINTER_DOWN|(1<<MotionEvent.ACTION_POINTER_INDEX_SHIFT),100,742,199,742);
@@ -150,7 +166,7 @@ public class PhoneShellTest {
         events.clear();shell.setModel(PhoneModel.N73);layout(shell,430,932);send(shell,MotionEvent.ACTION_DOWN,100,742);shell.onWindowFocusChanged(false);assertEquals(Arrays.asList("49:true","49:false"),events);
     });}
     @Test public void joystickDirectionsAndQdCenterSelect(){ui(()->{
-        PhoneShellLayout shell=new PhoneShellLayout(context());shell.setModel(PhoneModel.N73);layout(shell,430,932);
+        PhoneShellLayout shell=new PhoneShellLayout(context());shell.setFrameEnabled(true);shell.setOrientationMode("portrait");shell.setModel(PhoneModel.N73);layout(shell,430,932);
         List<String> events=new ArrayList<>();shell.setKeyListener((code,down)->events.add(code+":"+down));
         send(shell,MotionEvent.ACTION_DOWN,204,662);assertTrue(events.isEmpty());
         send(shell,MotionEvent.ACTION_MOVE,204,640);
@@ -171,13 +187,13 @@ public class PhoneShellTest {
         events.clear();send(shell,MotionEvent.ACTION_DOWN,204,662);send(shell,MotionEvent.ACTION_MOVE,220,678);send(shell,MotionEvent.ACTION_UP,220,678);
         assertEquals(Arrays.asList("15:true","17:true","15:false","17:false"),events);
         events.clear();send(shell,MotionEvent.ACTION_DOWN,204,662);send(shell,MotionEvent.ACTION_CANCEL,204,662);assertTrue(events.isEmpty());
-        shell.setModel(PhoneModel.QD);layout(shell,1000,580);events.clear();
+        shell.setOrientationMode("landscape");shell.setModel(PhoneModel.QD);layout(shell,1000,580);events.clear();
         send(shell,MotionEvent.ACTION_DOWN,199,212);send(shell,MotionEvent.ACTION_UP,199,212);assertTrue("QD cross centre is not confirm",events.isEmpty());
         send(shell,MotionEvent.ACTION_DOWN,277,310);send(shell,MotionEvent.ACTION_UP,277,310);
         assertEquals(Arrays.asList("167:true","167:false"),events);
     });}
     @Test public void qdArrowMarkedSoftKeysUseBothLeftCapsAndRightBack(){ui(()->{
-        PhoneShellLayout shell=new PhoneShellLayout(context());shell.setModel(PhoneModel.QD);layout(shell,1000,579);
+        PhoneShellLayout shell=new PhoneShellLayout(context());shell.setFrameEnabled(true);shell.setOrientationMode("portrait");shell.setOrientationMode("landscape");shell.setModel(PhoneModel.QD);layout(shell,1000,579);
         List<String> events=new ArrayList<>();shell.setKeyListener((code,down)->events.add(code+":"+down));
         // Coordinates are in the original colored-outline reference, not the
         // arrow tips. Exercise each physical cap at several interior points.
@@ -194,7 +210,7 @@ public class PhoneShellTest {
         }
     });}
     @Test public void pressedDirectionTiltsWholePhysicalPad(){ui(()->{
-        PhoneShellLayout shell=new PhoneShellLayout(context());shell.setModel(PhoneModel.QD);layout(shell,1000,580);
+        PhoneShellLayout shell=new PhoneShellLayout(context());shell.setFrameEnabled(true);shell.setOrientationMode("portrait");shell.setOrientationMode("landscape");shell.setModel(PhoneModel.QD);layout(shell,1000,580);
         android.graphics.Bitmap before=android.graphics.Bitmap.createBitmap(1000,580,android.graphics.Bitmap.Config.ARGB_8888);shell.draw(new android.graphics.Canvas(before));
         send(shell,MotionEvent.ACTION_DOWN,199,167);
         android.graphics.Bitmap after=android.graphics.Bitmap.createBitmap(1000,580,android.graphics.Bitmap.Config.ARGB_8888);shell.draw(new android.graphics.Canvas(after));
@@ -209,7 +225,7 @@ public class PhoneShellTest {
         assertTrue(before.sameAs(released));before.recycle();after.recycle();released.recycle();
     });}
     @Test public void eightDirectionsAndSharedHoldsReleaseTogether(){ui(()->{
-        PhoneShellLayout shell=new PhoneShellLayout(context());shell.setModel(PhoneModel.N73);layout(shell,430,932);
+        PhoneShellLayout shell=new PhoneShellLayout(context());shell.setFrameEnabled(true);shell.setOrientationMode("portrait");shell.setModel(PhoneModel.N73);layout(shell,430,932);
         Set<Integer> held=new HashSet<>();List<String> events=new ArrayList<>();
         shell.setKeyListener((code,down)->{events.add(code+":"+down);if(down)assertTrue(held.add(code));else assertTrue(held.remove(code));});
         int[][] vectors={{0,-25},{25,-25},{25,0},{25,25},{0,25},{-25,25},{-25,0},{-25,-25}};
@@ -221,7 +237,7 @@ public class PhoneShellTest {
             send(shell,MotionEvent.ACTION_CANCEL,215+vectors[i][0],669+vectors[i][1]);assertTrue(held.isEmpty());
             assertFalse("Dragging must never click confirm",events.contains("167:true"));
         }
-        events.clear();shell.setModel(PhoneModel.QD);layout(shell,1000,580);
+        events.clear();shell.setOrientationMode("landscape");shell.setModel(PhoneModel.QD);layout(shell,1000,580);
         send(shell,MotionEvent.ACTION_DOWN,199,168);
         send(shell,MotionEvent.ACTION_POINTER_DOWN|(1<<MotionEvent.ACTION_POINTER_INDEX_SHIFT),199,168,220,203);
         assertEquals(new HashSet<>(Arrays.asList(16,15)),held);
@@ -231,7 +247,7 @@ public class PhoneShellTest {
         assertEquals(1,Collections.frequency(events,"16:true"));assertEquals(1,Collections.frequency(events,"16:false"));
     });}
     @Test public void n86LandscapeKeysFollowThePhotographedPositionsAndSymbols(){ui(()->{
-        PhoneShellLayout shell=new PhoneShellLayout(context());shell.setModel(PhoneModel.N86_MEDIA);layout(shell,1060,490);
+        PhoneShellLayout shell=new PhoneShellLayout(context());shell.setFrameEnabled(true);shell.setOrientationMode("portrait");shell.setOrientationMode("landscape");shell.setModel(PhoneModel.N86_MEDIA);layout(shell,1060,490);
         List<String> events=new ArrayList<>();shell.setKeyListener((code,down)->events.add(code+":"+down));
         float scaleX=1060f/1844f,scaleY=490f/853f;
         int[][] controls={

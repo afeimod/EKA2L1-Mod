@@ -12,6 +12,7 @@ src/emu/common/include/common/configure.h
 src/emu/common/include/common/version.h
 /docs/*
 !/docs/texture-packs.md
+!/docs/android-game-layout.md
 CMakeSettings.json
 .vscode
 out

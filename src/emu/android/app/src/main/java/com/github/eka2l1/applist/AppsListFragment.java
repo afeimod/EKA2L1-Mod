@@ -191,15 +191,12 @@ public class AppsListFragment extends Fragment {
         registerForContextMenu(rvApplist);
 
         rvApplist.setAdapter(adapter);
-        setDisplay(view, true);
+        setDisplay(view, AppDataStore.getAndroidStore().getBoolean(PREF_GRID_APP_LIST, true));
 
         adapter.registerAdapterDataObserver(new RecyclerView.AdapterDataObserver() {
             @Override
             public void onChanged() {
-                boolean empty = adapter.getItemCount() == 0;
-
-                rvApplist.setVisibility(empty ? View.INVISIBLE : View.VISIBLE);
-                tvEmptyList.setVisibility(empty ? View.VISIBLE : View.INVISIBLE);
+                updatePresentation();
             }
         });
 
@@ -216,6 +213,18 @@ public class AppsListFragment extends Fragment {
         phoneShell.setModel(selectedShell);
         phonePicker.setText(selectedShell.title + " · " + selectedShell.platform + "  ▾");
         phoneScreen.setDevice(selectedShell, device, available);
+        updatePresentation();
+    }
+
+    private void updatePresentation() {
+        View view = getView();
+        if (view == null || phoneScreen == null || rvApplist == null) return;
+        boolean frame = com.github.eka2l1.phone.PhoneUi.isFrameEnabled();
+        phoneScreen.setVisibility(frame ? View.VISIBLE : View.GONE);
+        view.findViewById(R.id.phone_launcher_header).setVisibility(frame ? View.GONE : View.VISIBLE);
+        boolean empty = adapter.getItemCount() == 0;
+        rvApplist.setVisibility(!frame && !empty ? View.VISIBLE : View.GONE);
+        tvEmptyList.setVisibility(!frame && empty ? View.VISIBLE : View.GONE);
     }
 
     private void choosePhone() {
@@ -334,7 +343,8 @@ public class AppsListFragment extends Fragment {
 
         Context context = view.getContext();
 
-        rvApplist.setPadding(0, 0, 0, isGrid ? 200 : 0);
+        int padding = Math.round(8 * getResources().getDisplayMetrics().density);
+        rvApplist.setPadding(padding, padding, padding, padding);
         rvApplist.requestLayout();
 
         if (isGrid) {
@@ -422,6 +432,8 @@ public class AppsListFragment extends Fragment {
         super.onResume();
         if (restartNeeded) {
             restart();
+        } else {
+            updatePresentation();
         }
     }
 
@@ -703,7 +715,8 @@ public class AppsListFragment extends Fragment {
     public void onCreateOptionsMenu(@NonNull Menu menu, @NonNull MenuInflater inflater) {
         super.onCreateOptionsMenu(menu, inflater);
         inflater.inflate(R.menu.main, menu);
-        menu.add(0,R.id.action_phone_family,0,"机型系列");
+        menu.add(0, R.id.action_frame_mode, 0, R.string.frame_mode);
+        menu.add(0,R.id.action_phone_family,1,"机型系列");
         menu.add(0,R.id.action_phone_orientation,1,"屏幕方向");
         menu.add(0,R.id.action_phone_install,2,"安装软件");
         menu.add(0,R.id.action_phone_keys,3,"机身按键映射");
@@ -730,13 +743,26 @@ public class AppsListFragment extends Fragment {
                 .subscribe(charSequence -> adapter.getFilter().filter(charSequence));
         compositeDisposable.add(searchViewDisposable);
 
-        menu.removeItem(R.id.action_toggle_grid);
+        menu.findItem(R.id.action_toggle_grid)
+                .setChecked(AppDataStore.getAndroidStore().getBoolean(PREF_GRID_APP_LIST, true))
+                .setVisible(!com.github.eka2l1.phone.PhoneUi.isFrameEnabled());
     }
 
     @Override
     public boolean onOptionsItemSelected(@NonNull MenuItem item) {
         int itemId = item.getItemId();
-        if (itemId == R.id.action_phone_family) {choosePhone();return true;
+        if (itemId == R.id.action_frame_mode) {
+            com.github.eka2l1.phone.PhoneUi.chooseFrameMode(requireActivity(), this::updatePresentation);
+            return true;
+        } else if (itemId == R.id.action_toggle_grid) {
+            boolean grid = !item.isChecked();
+            item.setChecked(grid);
+            AppDataStore store = AppDataStore.getAndroidStore();
+            store.putBoolean(PREF_GRID_APP_LIST, grid);
+            store.save();
+            setDisplay(requireView(), grid);
+            return true;
+        } else if (itemId == R.id.action_phone_family) {choosePhone();return true;
         } else if (itemId == R.id.action_phone_orientation) {com.github.eka2l1.phone.PhoneUi.chooseOrientation(requireActivity());return true;
         } else if (itemId == R.id.action_phone_keys) {startActivity(new Intent(requireContext(), com.github.eka2l1.phone.PhoneKeyMapActivity.class));return true;
         } else if (itemId == R.id.action_phone_install) {chooseInstallType();return true;
@@ -899,6 +925,7 @@ public class AppsListFragment extends Fragment {
     @Override
     public boolean onContextItemSelected(@NonNull MenuItem item) {
         int index = AppItemViewHolder.contextIndex;
+        if (index < 0 || index >= adapter.getItemCount()) return false;
         AppItem appItem = adapter.getItem(index);
         if (item.getItemId() == R.id.action_context_settings) {
             if (appItem.isJavaApp()) {

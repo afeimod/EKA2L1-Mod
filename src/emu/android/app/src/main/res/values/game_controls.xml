@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item name="action_frame_mode" type="id" />
+    <item name="action_viewport_edit" type="id" />
+    <item name="action_controls_edit" type="id" />
+    <item name="action_controls_navigation" type="id" />
+    <item name="action_controls_opacity" type="id" />
+    <item name="action_controls_finish" type="id" />
+    <item name="phone_launcher_header" type="id" />
+    <string name="frame_mode">Handset frame / frameless</string>
+    <string name="game_frameless">Frameless</string>
+    <string name="game_framed">Handset frame</string>
+    <string name="game_viewport_reset">Reset</string>
+    <string name="game_viewport_save">Save</string>
+    <string name="viewport_edit">Edit game screen size and position</string>
+    <string name="controls_edit">Move and resize controls</string>
+    <string name="controls_navigation">Direction control</string>
+    <string name="controls_opacity">Control opacity</string>
+    <string name="controls_finish">Finish editing controls</string>
+    <string name="controls_dpad">Eight-direction D-pad</string>
+    <string name="controls_joystick">Joystick</string>
+    <string name="controls_frameless_required">Select frameless mode to use the on-screen controls.</string>
+    <string name="apps_empty">No applications installed. Use + to install an application.</string>
+</resources>

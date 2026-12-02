@@ -30,6 +30,7 @@
 -keep class com.github.eka2l1.phone.PhoneModel { *; }
 -keep class com.github.eka2l1.phone.PhoneShellLayout { *; }
 -keep class com.github.eka2l1.phone.PhoneShellLayout$KeyListener { *; }
+-keep class com.github.eka2l1.phone.PhoneShellLayout$ViewportEditListener { *; }
 -keep class com.github.eka2l1.phone.PhoneUi { *; }
 -keep class com.github.eka2l1.settings.AppDataStore { *; }
 

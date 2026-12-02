@@ -52,11 +52,21 @@ namespace eka2l1 {
         std::size_t max_bitmaps = 4096;
         std::size_t max_files = 4096;
         std::uint64_t max_input_bytes = 256ull * 1024 * 1024;
-        std::uint64_t max_file_input_bytes = 32ull * 1024 * 1024;
+        // Whole-file reads, including packed resources; larger inputs are refused
+        // by the reader before allocation. This is not a streaming archive reader.
+        std::uint64_t max_file_input_bytes = 128ull * 1024 * 1024;
         std::uint64_t max_rgba_bytes = 512ull * 1024 * 1024;
         std::uint64_t max_bitmap_input_bytes = 64ull * 1024 * 1024;
         std::uint64_t max_bitmap_rgba_bytes = 64ull * 1024 * 1024;
         std::size_t max_candidates_per_file = 128;
+        // Archive work has separate budgets: weak compressed signatures cannot
+        // consume image candidates, and one packed file cannot stop later files.
+        std::size_t max_archive_entries_per_file = 1024;
+        std::size_t max_compressed_probes_per_file = 256;
+        std::size_t max_archive_depth = 3;
+        std::uint64_t max_archive_entry_bytes = 32ull * 1024 * 1024;
+        std::uint64_t max_file_expanded_bytes = 64ull * 1024 * 1024;
+        std::uint64_t max_expanded_bytes = 128ull * 1024 * 1024;
     };
 
     struct texture_resource_scan_result {
@@ -128,9 +138,18 @@ namespace eka2l1 {
         std::size_t outputs_verified = 0;
         std::size_t images_skipped = 0;
         std::size_t write_errors = 0;
+        std::size_t rejected_signatures = 0;
+        std::size_t archives_opened = 0;
+        std::size_t archive_entries = 0;
+        std::size_t compressed_streams = 0;
+        std::size_t encrypted_entries = 0;
+        std::size_t archive_errors = 0;
+        std::size_t files_limited = 0;
+        std::uint64_t expanded_bytes = 0; // Stored members and failed inflate attempts included.
+        std::uint64_t compressed_input_bytes = 0; // Failed/overlapping probes also consume work.
         std::uint64_t input_bytes = 0;
         std::uint64_t rgba_bytes = 0;
-        bool budget_exhausted = false;
+        bool budget_exhausted = false; // Any limit hit; local limits do not stop later files.
         bool cancelled = false;
     };
 
@@ -140,7 +159,11 @@ namespace eka2l1 {
      * or output starts. Only the callback owns access to the live VFS. No guest
      * pointers/streams survive the callback. The cancellation callback may poll a
      * JNI AtomicBoolean on its worker thread and is checked at file/candidate/mip
-     * boundaries. Inert unless options.dump is explicitly enabled.
+     * boundaries and every 64 KiB of scanning/inflate work. Recognizes bounded
+     * ZIP stored/deflate entries and zlib/gzip streams, including embedded/nested
+     * resources. Encrypted ZIP entries and dictionary-dependent zlib streams are
+     * reported, never guessed or decrypted. No archive paths are written to disk.
+     * Inert unless options.dump is explicitly enabled.
      */
     texture_resource_offline_scan_result scan_offline_texture_resource_files(
         const texture_resource_offline_scan_plan &plan,

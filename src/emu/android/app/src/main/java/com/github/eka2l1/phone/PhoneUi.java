@@ -10,7 +10,7 @@ import com.github.eka2l1.R;
 import com.github.eka2l1.settings.AppDataStore;
 import java.util.ArrayList;
 
-/** All application chrome lives in the LCD, including settings and file browsers. */
+/** Host chrome uses the whole window, or the LCD when the optional frame is enabled. */
 public final class PhoneUi {
     private PhoneUi() {}
     public static void useDisplayCutout(Activity activity) {
@@ -29,9 +29,9 @@ public final class PhoneUi {
         android.util.TypedValue background=new android.util.TypedValue();activity.getTheme().resolveAttribute(android.R.attr.colorBackground,background,true);screen.setBackgroundColor(background.data);
         if(toolbarNeeded){Toolbar toolbar=new PhoneToolbar(activity);toolbar.setId(R.id.phone_toolbar);
             toolbar.setBackgroundColor(0xff1c3040);toolbar.setTitleTextColor(0xffedf5fa);
-            screen.addView(toolbar,new LinearLayout.LayoutParams(-1,0));
+            screen.addView(toolbar,new LinearLayout.LayoutParams(-1,isFrameEnabled()?0:Math.round(56*activity.getResources().getDisplayMetrics().density)));
             ((AppCompatActivity)activity).setSupportActionBar(toolbar);
-            toolbar.setVisibility(View.GONE);
+            toolbar.setVisibility(isFrameEnabled()?View.GONE:View.VISIBLE);
         }
         screen.addView(content,new LinearLayout.LayoutParams(-1,0,1));shell.addView(screen,new FrameLayout.LayoutParams(-1,-1));
         shell.setKeyListener((code,down)->key((AppCompatActivity)activity,code,down));
@@ -42,6 +42,7 @@ public final class PhoneUi {
         Toolbar toolbar=activity.findViewById(R.id.phone_toolbar);
         if(toolbar==null)toolbar=activity.findViewById(R.id.toolbar);
         if(toolbar==null)return;
+        activity.onPrepareOptionsMenu(toolbar.getMenu());
         showMenu(activity,toolbar.getMenu());
     }
     public static void key(AppCompatActivity activity,int code,boolean down){
@@ -76,6 +77,8 @@ public final class PhoneUi {
     public static void refreshShell(Activity activity){
         PhoneShellLayout shell=findShell(activity);
         if(shell==null)return;
+        shell.setFrameEnabled(isFrameEnabled());
+        updateToolbar(activity);
         shell.setModel(PhoneModel.parse(getPhoneModelName()));
         shell.setOrientationMode(getPhoneOrientation());
         shell.requestLayout();
@@ -84,6 +87,33 @@ public final class PhoneUi {
     private static PhoneShellLayout findShell(Activity activity){
         PhoneShellLayout shell=activity.findViewById(R.id.phone_shell);
         return shell==null?activity.findViewById(R.id.emulator_container):shell;
+    }
+    public static boolean isFrameEnabled(){
+        return AppDataStore.getAndroidStore().getBoolean("phone-frame-enabled",false);
+    }
+    public static void chooseFrameMode(Activity activity){chooseFrameMode(activity,null);}
+    public static void chooseFrameMode(Activity activity,Runnable changed){
+        new PhoneDialogs.SupportBuilder(activity).setTitle(R.string.frame_mode)
+            .setSingleChoiceItems(new String[]{activity.getString(R.string.game_frameless),activity.getString(R.string.game_framed)},isFrameEnabled()?1:0,(dialog,index)->{
+                setFrameEnabled(activity,index==1,changed);dialog.dismiss();
+            }).setNegativeButton(android.R.string.cancel,null).show();
+    }
+    public static void setFrameEnabled(Activity activity,boolean enabled){setFrameEnabled(activity,enabled,null);}
+    public static void setFrameEnabled(Activity activity,boolean enabled,Runnable changed){
+        AppDataStore store=AppDataStore.getAndroidStore();store.putBoolean("phone-frame-enabled",enabled);store.save();
+        PhoneShellLayout shell=findShell(activity);
+        if(shell!=null){shell.finishViewportEditor(true);shell.setFrameEnabled(enabled);}
+        updateToolbar(activity);PhoneModel.applyOrientation(activity);
+        if(activity instanceof AppCompatActivity)((AppCompatActivity)activity).invalidateOptionsMenu();
+        if(changed!=null)changed.run();
+    }
+    private static void updateToolbar(Activity activity){
+        Toolbar toolbar=activity.findViewById(R.id.phone_toolbar);
+        if(toolbar==null)return;
+        boolean framed=isFrameEnabled();
+        android.view.ViewGroup.LayoutParams lp=toolbar.getLayoutParams();
+        lp.height=framed?0:Math.round(56*activity.getResources().getDisplayMetrics().density);
+        toolbar.setLayoutParams(lp);toolbar.setVisibility(framed?View.GONE:View.VISIBLE);
     }
     public static void chooseOrientation(Activity activity){
         AppDataStore store=AppDataStore.getAndroidStore();
