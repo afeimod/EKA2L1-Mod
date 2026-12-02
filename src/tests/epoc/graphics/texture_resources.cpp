@@ -1162,13 +1162,13 @@ TEST_CASE("Offline scan rejects partial checksum-failed zlib output", "[graphics
     common::delete_folder(host_path(options.root));
 }
 
-TEST_CASE("Offline compression probe limits still allow later direct image discovery", "[graphics][texture_resources][offline][archive]") {
+TEST_CASE("Offline failed compression probe limits still allow later direct image discovery", "[graphics][texture_resources][offline][archive]") {
     std::vector<std::uint8_t> bytes;
     for (int i = 0; i < 100; ++i) bytes.insert(bytes.end(), {0x78, 0x9C, 0xFF, 0xFF, 0xFF, 0xFF});
     const auto png = encoded_resource_fixture(0);
     bytes.insert(bytes.end(), png.begin(), png.end());
     texture_resource_scan_limits limits;
-    limits.max_compressed_probes_per_file = 4;
+    limits.max_failed_compressed_probes_per_file = 4;
     const auto options = dump_options("offline_compression_probe_fixture");
     const auto result = scan_resource_fixtures({bytes, png}, options, limits);
     CHECK(result.files_read == 2);
@@ -1178,6 +1178,117 @@ TEST_CASE("Offline compression probe limits still allow later direct image disco
     CHECK(result.rejected_signatures == 4);
     CHECK(result.budget_exhausted);
     CHECK(result.files_limited == 1);
+    common::delete_folder(host_path(options.root));
+}
+
+TEST_CASE("Offline incidental compression headers cannot hide later real packed textures", "[graphics][texture_resources][offline][archive]") {
+    std::vector<std::uint8_t> bytes{0xA5};
+    for (int i = 0; i < 1607; ++i) bytes.insert(bytes.end(), {0x78, 0x9C, 0xFF, 0xFF, 0xFF, 0xFF});
+    const auto png = encoded_resource_fixture(0);
+    std::vector<std::uint8_t> packed;
+    SECTION("embedded zlib after 1607 false headers") { packed = compressed_resource_fixture(png, MAX_WBITS); }
+    SECTION("embedded gzip after 1607 false headers") { packed = compressed_resource_fixture(png, MAX_WBITS + 16); }
+    SECTION("ZIP after 1607 false headers") { packed = zip_resource_fixture({{"texture.png", png}}); }
+    bytes.insert(bytes.end(), packed.begin(), packed.end());
+    texture_resource_scan_limits limits;
+    limits.max_compressed_probes_per_file = 1;
+    const auto options = dump_options("offline_false_compression_then_texture_fixture");
+    const auto result = scan_resource_fixtures({bytes}, options, limits);
+    CHECK(result.files_read == 1);
+    CHECK(result.images_found == 1);
+    CHECK(result.outputs_verified == 1);
+    CHECK(result.rejected_signatures == 1607);
+    CHECK(result.expanded_bytes == png.size());
+    CHECK(result.files_limited == 0);
+    CHECK(result.archive_errors == 0);
+    CHECK_FALSE(result.budget_exhausted);
+    common::delete_folder(host_path(options.root));
+}
+
+TEST_CASE("Offline validated stream limits exclude trailing false headers", "[graphics][texture_resources][offline][archive]") {
+    const auto png = encoded_resource_fixture(0);
+    const auto packed = compressed_resource_fixture(png, MAX_WBITS);
+    std::vector<std::uint8_t> bytes;
+    bool over_limit = false;
+    SECTION("exact stream quota then noise") {}
+    SECTION("one extra valid stream") { over_limit = true; }
+    for (int i = 0; i < (over_limit ? 3 : 2); ++i) bytes.insert(bytes.end(), packed.begin(), packed.end());
+    for (int i = 0; i < 1607; ++i) bytes.insert(bytes.end(), {0x78, 0x9C, 0xFF, 0xFF, 0xFF, 0xFF});
+    texture_resource_scan_limits limits;
+    limits.max_compressed_probes_per_file = 2;
+    const auto options = dump_options("offline_validated_compression_quota_fixture");
+    const auto result = scan_resource_fixtures({bytes, png}, options, limits);
+    CHECK(result.files_read == 2);
+    CHECK(result.compressed_streams == 2);
+    CHECK(result.images_found == 3);
+    CHECK(result.outputs_verified == 3);
+    CHECK(result.rejected_signatures == 1607);
+    CHECK(result.files_limited == (over_limit ? 1 : 0));
+    CHECK(result.budget_exhausted == over_limit);
+    common::delete_folder(host_path(options.root));
+}
+
+TEST_CASE("Offline false ZIP headers have bounded directory search work", "[graphics][texture_resources][offline][archive]") {
+    std::vector<std::uint8_t> bytes{0xA5};
+    for (int i = 0; i < 100; ++i) bytes.insert(bytes.end(), {0x50, 0x4B, 0x03, 0x04});
+    const auto png = encoded_resource_fixture(0);
+    bytes.insert(bytes.end(), png.begin(), png.end());
+    texture_resource_scan_limits limits;
+    limits.max_file_input_bytes = bytes.size();
+    const auto options = dump_options("offline_false_zip_search_work_fixture");
+    const auto result = scan_resource_fixtures({bytes, png}, options, limits);
+    CHECK(result.files_read == 2);
+    CHECK(result.images_found == 2);
+    CHECK(result.outputs_verified == 2);
+    CHECK(result.archives_opened == 0);
+    CHECK(result.rejected_signatures > 0);
+    CHECK(result.files_limited == 1);
+    CHECK(result.budget_exhausted);
+    common::delete_folder(host_path(options.root));
+}
+
+TEST_CASE("Offline ZIP directory search has a shared cross-file work limit", "[graphics][texture_resources][offline][archive]") {
+    std::vector<std::uint8_t> bytes{0xA5};
+    for (int i = 0; i < 100; ++i) bytes.insert(bytes.end(), {0x50, 0x4B, 0x03, 0x04});
+    const auto png = encoded_resource_fixture(0);
+    bytes.insert(bytes.end(), png.begin(), png.end());
+    texture_resource_scan_limits limits;
+    limits.max_input_bytes = bytes.size() * 3;
+    const auto options = dump_options("offline_global_zip_search_work_fixture");
+    const auto result = scan_resource_fixtures({bytes, bytes, png}, options, limits);
+    CHECK(result.files_read == 3);
+    CHECK(result.input_bytes < limits.max_input_bytes);
+    CHECK(result.images_found == 3);
+    CHECK(result.outputs_verified == 3);
+    CHECK(result.archives_opened == 0);
+    CHECK(result.rejected_signatures > 0);
+    CHECK(result.rejected_signatures < 10);
+    CHECK(result.files_limited == 2);
+    CHECK(result.budget_exhausted);
+    common::delete_folder(host_path(options.root));
+}
+
+TEST_CASE("Offline failed compression probes have a shared cross-file limit", "[graphics][texture_resources][offline][archive]") {
+    const auto png = encoded_resource_fixture(0);
+    std::vector<std::vector<std::uint8_t>> files;
+    for (int count : {2, 3, 2}) {
+        std::vector<std::uint8_t> bytes{0xA5};
+        for (int i = 0; i < count; ++i) bytes.insert(bytes.end(), {0x78, 0x9C, 0xFF, 0xFF, 0xFF, 0xFF});
+        bytes.insert(bytes.end(), png.begin(), png.end());
+        files.push_back(std::move(bytes));
+    }
+    files.push_back(png);
+    texture_resource_scan_limits limits;
+    limits.max_failed_compressed_probes_per_file = 8;
+    limits.max_failed_compressed_probes = 5;
+    const auto options = dump_options("offline_global_failed_compression_work_fixture");
+    const auto result = scan_resource_fixtures(files, options, limits);
+    CHECK(result.files_read == 4);
+    CHECK(result.images_found == 4);
+    CHECK(result.outputs_verified == 4);
+    CHECK(result.rejected_signatures == 5);
+    CHECK(result.files_limited == 1);
+    CHECK(result.budget_exhausted);
     common::delete_folder(host_path(options.root));
 }
 

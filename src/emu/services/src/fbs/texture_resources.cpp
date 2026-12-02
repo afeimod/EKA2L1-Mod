@@ -607,10 +607,11 @@ namespace eka2l1 {
             const texture_resource_cancel_check &cancelled_;
             texture_resource_offline_scan_result &result_;
             drivers::texture_pack_manager &packs_;
-            std::size_t file_candidates_ = 0, file_entries_ = 0, file_probes_ = 0;
-            std::size_t bitmaps_visited_ = 0;
+            std::size_t file_candidates_ = 0, file_entries_ = 0, file_probes_ = 0, file_failed_probes_ = 0;
+            std::size_t bitmaps_visited_ = 0, failed_probes_ = 0;
             std::uint64_t file_expanded_ = 0, file_compressed_input_ = 0;
             std::uint64_t directory_work_ = 0, file_directory_work_ = 0;
+            std::uint64_t zip_search_work_ = 0, file_zip_search_work_ = 0;
             bool file_limited_ = false, unsupported_ = false, recognized_ = false;
             bool inflate_limited_ = false;
 
@@ -621,6 +622,11 @@ namespace eka2l1 {
             }
 
             void limited() { file_limited_ = true; result_.budget_exhausted = true; }
+
+            bool failed_probe_limit_reached() const {
+                return file_failed_probes_ >= limits_.max_failed_compressed_probes_per_file
+                    || failed_probes_ >= limits_.max_failed_compressed_probes;
+            }
 
             bool candidate() {
                 recognized_ = true;
@@ -718,7 +724,9 @@ namespace eka2l1 {
                 z_stream stream{};
                 if (inflateInit2(&stream, window_bits) != Z_OK) return false;
                 struct end_inflate { z_stream *stream; ~end_inflate() { inflateEnd(stream); } } cleanup{&stream};
-                std::array<std::uint8_t, offline_cancel_poll_stride> chunk{};
+                // inflate initializes exactly the produced bytes. Avoid clearing
+                // 64 KiB for every incidental compressed-header probe.
+                std::array<std::uint8_t, offline_cancel_poll_stride> chunk;
                 std::size_t fed = 0;
                 while (!stopped()) {
                     if (!stream.avail_in && fed < size) {
@@ -793,24 +801,35 @@ namespace eka2l1 {
             // descriptors are common in games. Never create member paths/files.
             std::size_t scan_zip(const std::uint8_t *p, std::size_t size, std::size_t depth) {
                 if (size < 22) return 0;
-                if (file_probes_ >= limits_.max_compressed_probes_per_file) { limited(); return 0; }
-                ++file_probes_;
+                if (failed_probe_limit_reached()) { limited(); return 0; }
                 const auto earliest = size > 65557 ? size - 65557 : 0;
                 std::size_t eocd = size - 22;
                 bool found = false;
                 for (;;) {
+                    // False local headers must not turn repeated backward EOCD
+                    // searches into unbounded work after separating probe quotas.
+                    if (file_zip_search_work_ >= limits_.max_file_input_bytes
+                        || zip_search_work_ >= limits_.max_input_bytes) { limited(); return 0; }
+                    ++file_zip_search_work_;
+                    ++zip_search_work_;
+                    if ((file_zip_search_work_ % offline_cancel_poll_stride) == 0 && stopped()) return 0;
                     if (resource_u32(p + eocd) == 0x06054B50u
                         && resource_u16(p + eocd + 20) <= size - eocd - 22
                         && valid_zip_directory(p, eocd)) { found = true; break; }
                     if (result_.cancelled || eocd == earliest) break;
                     --eocd;
                 }
-                if (!found) return 0;
+                if (!found) {
+                    if (!result_.cancelled) { ++file_failed_probes_; ++failed_probes_; ++result_.rejected_signatures; }
+                    return 0;
+                }
+                const auto archive_end = eocd + 22 + resource_u16(p + eocd + 20);
+                recognized_ = true;
+                if (file_probes_ >= limits_.max_compressed_probes_per_file) { limited(); return archive_end; }
+                ++file_probes_;
                 const auto count = resource_u16(p + eocd + 10);
                 const std::size_t directory = resource_u32(p + eocd + 16);
-                recognized_ = true;
                 ++result_.archives_opened;
-                const auto archive_end = eocd + 22 + resource_u16(p + eocd + 20);
                 if (depth >= limits_.max_archive_depth) { limited(); return archive_end; }
                 std::size_t at = directory;
                 for (std::size_t i = 0; i < count && !stopped(); ++i) {
@@ -884,8 +903,8 @@ namespace eka2l1 {
                 : plan_(plan), options_(options), limits_(limits), cancelled_(cancelled), result_(result), packs_(packs) {}
 
             void scan_file(const std::vector<std::uint8_t> &data) {
-                file_candidates_ = file_entries_ = file_probes_ = 0;
-                file_expanded_ = file_compressed_input_ = file_directory_work_ = 0;
+                file_candidates_ = file_entries_ = file_probes_ = file_failed_probes_ = 0;
+                file_expanded_ = file_compressed_input_ = file_directory_work_ = file_zip_search_work_ = 0;
                 file_limited_ = unsupported_ = recognized_ = false;
                 try { scan(data.data(), data.size(), 0); }
                 catch (...) { ++result_.archive_errors; unsupported_ = true; }
@@ -997,12 +1016,13 @@ namespace eka2l1 {
                             && ((unsigned(source[0]) << 8) | source[1]) % 31 == 0;
                         if (!gzip && !zlib) continue;
                         if (depth >= limits_.max_archive_depth) { limited(); continue; }
-                        if (file_probes_ >= limits_.max_compressed_probes_per_file) { limited(); continue; }
-                        ++file_probes_;
+                        if (failed_probe_limit_reached()) { limited(); continue; }
                         std::vector<std::uint8_t> bytes;
                         std::size_t consumed = 0;
                         if (!inflate_resource(source, left, MAX_WBITS + 32, bytes, consumed)) {
                             if (result_.cancelled) break;
+                            ++file_failed_probes_;
+                            ++failed_probes_;
                             if (inflate_limited_) { recognized_ = true; continue; }
                             ++result_.rejected_signatures;
                             // Only a whole-file wrapper is confidently a broken
@@ -1011,9 +1031,14 @@ namespace eka2l1 {
                             continue;
                         }
                         recognized_ = true;
+                        if (consumed) offset += consumed - 1;
+                        // Incidental headers are common in executables and SIS
+                        // game data. Only verified complete streams consume the
+                        // archive/stream quota, so noise cannot hide later data.
+                        if (file_probes_ >= limits_.max_compressed_probes_per_file) { limited(); continue; }
+                        ++file_probes_;
                         ++result_.compressed_streams;
                         scan(bytes.data(), bytes.size(), depth + 1);
-                        if (consumed) offset += consumed - 1;
                     }
                 }
             }

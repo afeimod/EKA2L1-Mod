@@ -62,7 +62,12 @@ namespace eka2l1 {
         // Archive work has separate budgets: weak compressed signatures cannot
         // consume image candidates, and one packed file cannot stop later files.
         std::size_t max_archive_entries_per_file = 1024;
+        // Count validated archives/streams here, not incidental two-byte zlib
+        // headers in executable or packed game data. Rejected probes have their
+        // own finite ceiling as well as charged compressed-input/output work.
         std::size_t max_compressed_probes_per_file = 256;
+        std::size_t max_failed_compressed_probes_per_file = 256 * 1024;
+        std::size_t max_failed_compressed_probes = 1024 * 1024;
         std::size_t max_archive_depth = 3;
         std::uint64_t max_archive_entry_bytes = 32ull * 1024 * 1024;
         std::uint64_t max_file_expanded_bytes = 64ull * 1024 * 1024;

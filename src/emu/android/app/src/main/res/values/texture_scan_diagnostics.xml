@@ -1,3 +1,3 @@
 <resources>
-    <string name="texture_scan_archive_diagnostics">Archive diagnostics — archives opened: %1$d; members examined: %2$d; compressed streams: %3$d; encrypted members (not decrypted): %4$d; archive errors: %5$d; single files over the read limit: %6$d; rejected false signatures: %7$d; expanded bytes processed: %8$d.</string>
+    <string name="texture_scan_archive_diagnostics">Archive diagnostics — archives opened: %1$d; members examined: %2$d; compressed streams: %3$d; encrypted members (not decrypted): %4$d; archive errors: %5$d; files where a scan work limit was hit: %6$d; ignored suspected image/archive signatures that failed validation: %7$d; expanded data bytes processed (not a completeness indicator): %8$d.</string>
 </resources>
